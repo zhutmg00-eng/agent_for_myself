@@ -49,11 +49,83 @@ const APP_VERSION = readVersion();
 
 /* ------------------------------------------------------------------ 路径守卫 */
 
-/** 拒绝 C 盘路径（FUSION_SPEC §0 铁律 1）。 */
+/** 拒绝 C 盘路径（覆盖盘符/扩展前缀/NT 命名空间/UNC 共享/file URI/NTFS 符号链接）。 */
+function isCDrivePath(target) {
+  const raw = String(target || '').trim();
+  if (!raw) return false;
+  const norm = raw.replace(/\//g, '\\');
+  const upper = norm.toUpperCase();
+  if (upper.startsWith('FILE:')) {
+    const slashUri = raw.replace(/\\/g, '/');
+    const rawAuth = /^file:\/\/([^/?#]+)(\/[^?#]*)?/i.exec(slashUri);
+    if (rawAuth) {
+      const rHost = decodeURIComponent(rawAuth[1] || '').trim();
+      const rPath = decodeURIComponent(rawAuth[2] || '').replace(/^\/+/, '');
+      if (rHost && rPath && isCDrivePath(`\\\\${rHost}\\${rPath.replace(/\//g, '\\')}`)) return true;
+    }
+    try {
+      const u = new URL(slashUri);
+      const host = decodeURIComponent(u.hostname || '').trim();
+      const p = decodeURIComponent(u.pathname || '').replace(/^\/+/, '');
+      if (host && isCDrivePath(`\\\\${host}\\${p.replace(/\//g, '\\')}`)) return true;
+      if (/^c\$[\\/]/i.test(p)) return true;
+      if (p && isCDrivePath(p)) return true;
+    } catch {
+      const stripped = norm.slice(5).split('?')[0].split('#')[0].replace(/^\\+/, '');
+      if (stripped && isCDrivePath(stripped)) return true;
+    }
+  }
+  const cPrefixes = ['C:', '\\\\?\\C:', '\\\\.\\C:', '\\??\\C:'];
+  if (cPrefixes.some((p) => upper.startsWith(p))) return true;
+  let uncBody = null;
+  if (upper.startsWith('\\\\?\\UNC\\') || upper.startsWith('\\\\.\\UNC\\') || upper.startsWith('\\??\\UNC\\')) {
+    uncBody = upper.slice(8);
+  } else if (upper.startsWith('\\\\')) {
+    uncBody = upper.slice(2);
+  }
+  if (uncBody) {
+    const parts = uncBody.split('\\');
+    if (parts.length >= 2 && (parts[1] === 'C$' || parts[1] === 'C')) {
+      const host = parts[0];
+      const localHosts = new Set(['LOCALHOST', '127.0.0.1', '::1', '[::1]', '0.0.0.0', '.']);
+      const cn = String(process.env.COMPUTERNAME || os.hostname() || '').trim().toUpperCase();
+      if (cn) localHosts.add(cn);
+      if (localHosts.has(host) || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+    }
+  }
+  try {
+    const absUpper = path.resolve(raw).replace(/\//g, '\\').toUpperCase();
+    if (cPrefixes.some((p) => absUpper.startsWith(p))) return true;
+  } catch {
+    /* ignore */
+  }
+  try {
+    const realFn = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native : fs.realpathSync;
+    let cur = path.resolve(raw);
+    for (let i = 0; i < 32; i++) {
+      try {
+        const realUpper = realFn(cur).replace(/\//g, '\\').toUpperCase();
+        if (cPrefixes.some((p) => realUpper.startsWith(p))) return true;
+        break;
+      } catch {
+        const parent = path.dirname(cur);
+        if (parent === cur) break;
+        cur = parent;
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return false;
+}
+
 function assertNotC(target, label) {
-  const abs = path.resolve(String(target));
-  const m = /^([a-zA-Z]):[\\/]/.exec(abs);
-  if (m && m[1].toUpperCase() === 'C') {
+  const raw = String(target || '');
+  if (isCDrivePath(raw)) {
+    throw new Error(`拒绝写入 C 盘（${label}）：${raw}`);
+  }
+  const abs = path.resolve(raw);
+  if (isCDrivePath(abs)) {
     throw new Error(`拒绝写入 C 盘（${label}）：${abs}`);
   }
   return abs;
@@ -64,19 +136,41 @@ let DIRS = null;
 let LOG_FILE = '';
 let startupError = null;
 
+function buildDirs(root) {
+  const electronRoot = path.join(root, 'electron');
+  const cacheRoot = path.join(root, 'cache');
+  return {
+    root,
+    logs: path.join(root, 'logs'),
+    temp: path.join(root, 'temp'),
+    cache: cacheRoot,
+    electronRoot,
+    userData: path.join(electronRoot, 'userData'),
+    sessionData: path.join(electronRoot, 'session'),
+    diskCache: path.join(electronRoot, 'disk-cache'),
+    mediaCache: path.join(electronRoot, 'media-cache'),
+    shaderCache: path.join(electronRoot, 'shader-cache'),
+    crashDumps: path.join(electronRoot, 'crashpad'),
+    electronCache: path.join(cacheRoot, 'electron'),
+    playwright: path.join(cacheRoot, 'playwright'),
+    npmCache: path.join(cacheRoot, 'npm'),
+    xdgConfig: path.join(root, '.config'),
+    xdgState: path.join(root, '.state'),
+    appData: path.join(root, 'appdata', 'roaming'),
+    localAppData: path.join(root, 'appdata', 'local'),
+    plugins: path.join(root, 'plugins'),
+    mcp: path.join(root, 'mcp'),
+    sharedAgent: path.join(root, 'agents', '_shared'),
+    sessions: path.join(root, 'sessions'),
+    data: path.join(root, 'data'),
+    workspace: path.join(root, 'workspace'),
+  };
+}
+
 function prepareDataRoots() {
   const raw = String(process.env.FUSION_DATA_ROOT || '').trim();
   DATA_ROOT = assertNotC(raw ? path.resolve(raw) : DEFAULT_DATA_ROOT, 'FUSION_DATA_ROOT');
-  DIRS = {
-    root: DATA_ROOT,
-    logs: path.join(DATA_ROOT, 'logs'),
-    temp: path.join(DATA_ROOT, 'temp'),
-    cache: path.join(DATA_ROOT, 'cache'),
-    userData: path.join(DATA_ROOT, 'electron-userData'),
-    crashDumps: path.join(DATA_ROOT, 'cache', 'crashpad'),
-    data: path.join(DATA_ROOT, 'data'),
-    workspace: path.join(DATA_ROOT, 'workspace'),
-  };
+  DIRS = buildDirs(DATA_ROOT);
   for (const dir of Object.values(DIRS)) {
     assertNotC(dir, '数据目录');
     fs.mkdirSync(dir, { recursive: true });
@@ -86,16 +180,7 @@ function prepareDataRoots() {
 
 function fallbackDataRoots() {
   DATA_ROOT = DEFAULT_DATA_ROOT;
-  DIRS = {
-    root: DATA_ROOT,
-    logs: path.join(DATA_ROOT, 'logs'),
-    temp: path.join(DATA_ROOT, 'temp'),
-    cache: path.join(DATA_ROOT, 'cache'),
-    userData: path.join(DATA_ROOT, 'electron-userData'),
-    crashDumps: path.join(DATA_ROOT, 'cache', 'crashpad'),
-    data: path.join(DATA_ROOT, 'data'),
-    workspace: path.join(DATA_ROOT, 'workspace'),
-  };
+  DIRS = buildDirs(DATA_ROOT);
   try {
     fs.mkdirSync(DIRS.logs, { recursive: true });
   } catch {
@@ -128,10 +213,26 @@ function applyAppPaths() {
   }
   process.env.FUSION_DATA_ROOT = DATA_ROOT;
   process.env.FUSION_APP_VERSION = APP_VERSION;
-  // Chromium / Node 临时目录也必须在 D 盘。
+  // Chromium / Node / Playwright / npm / pi 临时与缓存目录全部锁死在 D 盘数据根下。
   process.env.TEMP = DIRS.temp;
   process.env.TMP = DIRS.temp;
   process.env.TMPDIR = DIRS.temp;
+  process.env.XDG_CACHE_HOME = DIRS.cache;
+  process.env.XDG_DATA_HOME = DIRS.data;
+  process.env.XDG_CONFIG_HOME = DIRS.xdgConfig;
+  process.env.XDG_STATE_HOME = DIRS.xdgState;
+  process.env.PLAYWRIGHT_BROWSERS_PATH = DIRS.playwright;
+  process.env.npm_config_cache = DIRS.npmCache;
+  process.env.NPM_CONFIG_CACHE = DIRS.npmCache;
+  process.env.BUN_INSTALL_CACHE_DIR = path.join(DIRS.cache, 'bun');
+  process.env.ELECTRON_CACHE = DIRS.electronCache;
+  process.env.ELECTRON_BUILDER_CACHE = path.join(DIRS.electronCache, 'builder');
+  process.env.NODE_COMPILE_CACHE = path.join(DIRS.cache, 'node-compile');
+  process.env.PIP_CACHE_DIR = path.join(DIRS.cache, 'pip');
+  process.env.UV_CACHE_DIR = path.join(DIRS.cache, 'uv');
+  process.env.HF_HOME = path.join(DIRS.cache, 'huggingface');
+  process.env.PI_CODING_AGENT_DIR = DIRS.sharedAgent;
+  process.env.PI_CODING_AGENT_SESSION_DIR = DIRS.sessions;
   const set = (name, value) => {
     try {
       app.setPath(name, value);
@@ -140,19 +241,32 @@ function applyAppPaths() {
     }
   };
   set('userData', DIRS.userData);
-  set('sessionData', path.join(DIRS.userData, 'session'));
+  set('sessionData', DIRS.sessionData);
   set('temp', DIRS.temp);
   set('crashDumps', DIRS.crashDumps);
   set('logs', DIRS.logs);
+  try {
+    app.setPath('cache', DIRS.diskCache);
+  } catch {
+    /* Electron 版本不支持 cache key 时由 Chromium --disk-cache-dir 兜底 */
+  }
   try {
     app.setAppUserModelId(APP_ID);
   } catch {
     /* ignore */
   }
-  try {
-    app.commandLine.appendSwitch('disk-cache-dir', path.join(DIRS.cache, 'chromium-disk-cache'));
-  } catch {
-    /* ignore */
+  const switches = [
+    ['user-data-dir', DIRS.userData],
+    ['disk-cache-dir', DIRS.diskCache],
+    ['media-cache-dir', DIRS.mediaCache],
+    ['shader-disk-cache-dir', DIRS.shaderCache],
+  ];
+  for (const [flag, val] of switches) {
+    try {
+      app.commandLine.appendSwitch(flag, val);
+    } catch {
+      /* ignore */
+    }
   }
 }
 
@@ -677,6 +791,8 @@ ipcMain.on('fusion:info', (event) => {
     product: PRODUCT,
     version: APP_VERSION,
     dataRoot: DATA_ROOT,
+    electronDir: DIRS ? DIRS.electronRoot : '',
+    cDriveIsolated: !startupError,
     logFile: LOG_FILE,
     port: APP_PORT,
     url: SERVER_URL,

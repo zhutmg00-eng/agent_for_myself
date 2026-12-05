@@ -14,11 +14,23 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { DIRS, assertNotC, ensureDirs } from "../config.js";
+import { DIRS, assertNotC, ensureDirs, TOOL_OUTPUT_CLAMP } from "../config.js";
 import { createLogger } from "../log.js";
 import { loadPi } from "./pi.js";
 import { createHooksExtension } from "../hooks.js";
-import { createCacheOptimizerExtension } from "./cache_optimizer.js";
+import { getMcpCustomTools } from "../mcp/index.js";
+import { getPluginCustomTools, getPluginManager } from "../plugins/index.js";
+import { extensionPolicyForBot } from "./archetypes.js";
+import { spoolToolOutput } from "./clamp.js";
+import { computeTurnTelemetry } from "./telemetry.js";
+import {
+  canonicalizeTools,
+  createCacheOptimizerExtension,
+  extractUsageCacheStats,
+  appendDeferredReminderToPrompt,
+  PrefixCacheTracker,
+  PrefixReusingCompactor,
+} from "./cache_optimizer.js";
 import {
   FileReadTracker,
   ToolLoopGuard,
@@ -55,18 +67,21 @@ function assistantText(message) {
 }
 
 function normalizeUsage(usage) {
-  if (!usage || typeof usage !== "object") return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0 };
-  const input = Number(usage.input || 0);
-  const output = Number(usage.output || 0);
-  const cacheRead = Number(usage.cacheRead || 0);
-  const cacheWrite = Number(usage.cacheWrite || 0);
+  if (!usage || typeof usage !== "object") {
+    return { input: 0, output: 0, cacheRead: 0, cacheMiss: 0, cacheWrite: 0, totalPromptTokens: 0, total: 0, cost: 0, cacheHitRatePct: 0 };
+  }
+  const stats = extractUsageCacheStats(usage);
   return {
-    input,
-    output,
-    cacheRead,
-    cacheWrite,
-    total: Number(usage.totalTokens || input + output + cacheRead + cacheWrite),
-    cost: Number(usage.cost?.total ?? usage.cost ?? 0) || 0,
+    input: stats.inputTokens,
+    output: stats.outputTokens,
+    cacheRead: stats.cacheHitTokens,
+    cacheMiss: stats.cacheMissTokens,
+    cacheWrite: stats.cacheWriteTokens,
+    totalPromptTokens: stats.totalPromptTokens,
+    total: stats.totalTokens,
+    cost: stats.cost,
+    cacheHitRatePct: stats.hitRatePct,
+    protocol: stats.protocol,
   };
 }
 
@@ -89,12 +104,112 @@ export class ChiefRunner {
     this.store = opts.store || null;
     this.hooks = opts.hooks ?? null;
     this.skills = opts.skills || null;
+    this.customTools = Array.isArray(opts.customTools) ? [...opts.customTools] : [];
+    this.extraCustomToolsProvider = typeof opts.extraCustomToolsProvider === "function"
+      ? opts.extraCustomToolsProvider
+      : null;
+    this.mcpManager = opts.mcpManager || null;
+    this.pluginManager = opts.pluginManager || null;
     this.bot = opts.bot || { id: "chief", name: "总控", emoji: "🧠", color: "#7c8cff", badge: "chief" };
     this.session = null;
     this.sessionPath = null;
     this._creating = null;
     this._runPromise = null;
     this.turnCount = 0;
+    this._pendingReminders = [];
+    this.cacheTracker = null;
+    this.compactor = null;
+  }
+
+  /** Single integration choke point for Chief's custom + MCP + plugin tools (canonically sorted). */
+  resolveExtraCustomTools() {
+    const merged = [];
+    const seen = new Set();
+    const pushTools = (list) => {
+      if (!Array.isArray(list)) return;
+      for (const tool of list) {
+        if (!tool || typeof tool !== "object") continue;
+        const name = String(tool.name || tool.function?.name || "").trim();
+        if (!name || seen.has(name)) continue;
+        seen.add(name);
+        merged.push(tool);
+      }
+    };
+    pushTools(this.customTools);
+    const policy = extensionPolicyForBot(this.bot, {
+      can_use_mcp: this.bot?.can_use_mcp !== undefined ? this.bot.can_use_mcp : true,
+      can_use_plugins: this.bot?.can_use_plugins !== undefined ? this.bot.can_use_plugins : true,
+    });
+    if (policy.mcp) {
+      try {
+        pushTools(getMcpCustomTools({
+          botId: "chief",
+          allowedServers: policy.allowedMcpServers,
+          projectDir: null,
+          readOnly: false,
+          manager: this.mcpManager || null,
+        }));
+      } catch (err) {
+        log.warn("chief getMcpCustomTools failed", err?.message || err);
+      }
+    }
+    if (policy.plugins) {
+      try {
+        pushTools(getPluginCustomTools({
+          botId: "chief",
+          readOnly: false,
+          manager: this.pluginManager || null,
+        }));
+      } catch (err) {
+        log.warn("chief getPluginCustomTools failed", err?.message || err);
+      }
+    }
+    if (typeof this.extraCustomToolsProvider === "function") {
+      try {
+        pushTools(this.extraCustomToolsProvider({ bot: this.bot, botId: "chief", cwd: this.cwd }));
+      } catch (err) {
+        log.warn("chief extraCustomToolsProvider failed", err?.message || err);
+      }
+    }
+    return canonicalizeTools(merged) || [];
+  }
+
+  /** Queue a deferred `<system-reminder>` for Zone B (latest user turn tail). */
+  queueReminder(entry) {
+    if (!entry) return;
+    this._pendingReminders.push(entry);
+  }
+
+  _createToolOutputClampExtension() {
+    const thresholdChars = Number(process.env.FUSION_SPOOL_THRESHOLD_CHARS || 8192);
+    return (pi) => {
+      pi.on("tool_result", async (event) => {
+        if (!TOOL_OUTPUT_CLAMP.enabled) return undefined;
+        if (!Array.isArray(event?.content)) return undefined;
+        let hasClamped = false;
+        const newContent = [];
+        for (const block of event.content) {
+          if (block && block.type === "text" && typeof block.text === "string" && block.text.length > thresholdChars) {
+            hasClamped = true;
+            const res = spoolToolOutput(block.text, {
+              thresholdChars,
+              toolName: event.toolName,
+              toolCallId: event.toolCallId,
+            });
+            newContent.push({ type: "text", text: res.text });
+          } else {
+            newContent.push(block);
+          }
+        }
+        if (hasClamped) {
+          return {
+            content: newContent,
+            details: { ...(event.details || {}), is_clamped: true, is_spooled: true },
+          };
+        }
+        return undefined;
+      });
+    };
   }
 
   get cwd() {
@@ -130,12 +245,26 @@ export class ChiefRunner {
     const settingsManager = pi.SettingsManager.create(cwd, this.agentDir);
     const fileTracker = new FileReadTracker();
     const loopGuard = new ToolLoopGuard();
+    const cacheTracker = new PrefixCacheTracker({ sessionKey: "chief" });
+    const compactor = new PrefixReusingCompactor();
+    this.cacheTracker = cacheTracker;
+    this.compactor = compactor;
+    const resolvedCustomTools = this.resolveExtraCustomTools();
+    const activeToolList = [...new Set([...CHIEF_TOOLS, ...resolvedCustomTools.map((t) => String(t?.name || "")).filter(Boolean)])].sort();
     const reportToolAccuracy = (metric) => {
       void this._publish("worker.chief.tool_accuracy", { member: "chief", ...metric });
     };
     const reportCacheMetrics = (info) => {
       void this._publish("worker.chief.cache_checked", { member: "chief", ...info });
     };
+    let pluginMgr = this.pluginManager;
+    if (!pluginMgr) {
+      try {
+        pluginMgr = getPluginManager();
+      } catch {
+        pluginMgr = null;
+      }
+    }
     const loader = new pi.DefaultResourceLoader({
       cwd,
       agentDir: this.agentDir,
@@ -148,20 +277,24 @@ export class ChiefRunner {
         "# 当前环境\n- 工作区：你的当前目录（cwd），可用 read/write/edit/bash/grep/find/ls 操作。\n- 群聊房间的工作区在 <DATA>/workspace/rooms/<room_id>/<bot_id>，可以读取但不要代替成员执行他们的任务。",
       ],
       extensionFactories: [
-        createHooksExtension(this.hooks),
+        createHooksExtension(this.hooks, { pluginManager: pluginMgr }),
         createCacheOptimizerExtension({
           sessionKey: "chief",
           modelId: model.id,
           supportsLongTtl: Boolean(model.compat?.supportsLongCacheRetention),
+          freezeToolCatalog: true,
+          tracker: cacheTracker,
+          compactor,
           onMetrics: reportCacheMetrics,
         }),
         createToolAccuracyExtension({
           cwd,
           fileTracker,
           loopGuard,
-          getActiveTools: () => CHIEF_TOOLS,
+          getActiveTools: () => activeToolList,
           onMetric: reportToolAccuracy,
         }),
+        this._createToolOutputClampExtension(),
       ],
     });
     await loader.reload();
@@ -174,7 +307,8 @@ export class ChiefRunner {
       settingsManager,
       sessionManager,
       resourceLoader: loader,
-      tools: CHIEF_TOOLS,
+      tools: activeToolList,
+      customTools: resolvedCustomTools,
       thinkingLevel: "off",
     });
     enhanceSessionToolAccuracy(session, {
@@ -231,7 +365,11 @@ export class ChiefRunner {
 
   async _runTurn(input) {
     const startedAt = Date.now();
-    const promptText = String(input.prompt ?? "");
+    const deferred = [
+      ...this._pendingReminders.splice(0),
+      ...(Array.isArray(input.reminders) ? input.reminders : []),
+    ];
+    const promptText = appendDeferredReminderToPrompt(String(input.prompt ?? ""), deferred);
     const threadId = String(input.thread_id || newThreadId());
     const ticketId = input.ticket_id || null;
     const publishTaskEvents = input.publishTaskEvents !== false;
@@ -240,6 +378,7 @@ export class ChiefRunner {
     let authoritative = "";
     let usage = normalizeUsage(null);
     let error = null;
+    let firstTokenAt = null;
     const emit = (event) => {
       try {
         input.onEvent?.(event);
@@ -299,6 +438,7 @@ export class ChiefRunner {
         try {
           const type = event?.type;
           if (type === "message_update" && event.assistantMessageEvent?.type === "text_delta") {
+            if (firstTokenAt === null) firstTokenAt = Date.now();
             pushDelta(String(event.assistantMessageEvent.delta || ""));
             return;
           }
@@ -364,17 +504,19 @@ export class ChiefRunner {
       }
     }
 
-    const ms = Date.now() - startedAt;
+    const endedAt = Date.now();
+    const telemetry = computeTurnTelemetry({ startedAt, firstTokenAt, endedAt, usage });
+    const ms = telemetry.total_ms;
     const summary = String(authoritative || deltas.join("") || "").trim();
 
     await this._publish(
       "router.synthesis_completed",
-      { summary, text: summary, usage, ms, thread_id: threadId, ticket_id: ticketId, ...(error ? { error } : {}) },
+      { summary, text: summary, usage, telemetry, ms, thread_id: threadId, ticket_id: ticketId, ...(error ? { error } : {}) },
       threadId,
     );
     await this._publish(
       "worker.chief.turn_completed",
-      { member: "chief", text: summary, usage, ms, tools_used: toolsUsed, ...(error ? { error } : {}) },
+      { member: "chief", text: summary, usage, telemetry, ms, tools_used: toolsUsed, ...(error ? { error } : {}) },
       threadId,
     );
 
@@ -405,13 +547,15 @@ export class ChiefRunner {
           cache_read_tokens: usage.cacheRead || 0,
           cache_write_tokens: usage.cacheWrite || 0,
           ms,
+          ttft_ms: telemetry.ttft_ms,
+          tps: telemetry.tps,
         });
       } catch (err) {
         log.debug("chief addUsage failed", err?.message || err);
       }
     }
 
-    return { text: summary, thread_id: threadId, ticket_id: ticketId, usage, ms, toolsUsed, ...(error ? { error } : {}) };
+    return { text: summary, thread_id: threadId, ticket_id: ticketId, usage, telemetry, ms, toolsUsed, ...(error ? { error } : {}) };
   }
 
   dispose() {
@@ -436,6 +580,9 @@ export function getChief(opts = {}) {
   if (!chiefRunner) chiefRunner = new ChiefRunner(opts);
   if (opts.events) chiefRunner.events = opts.events;
   if (opts.store) chiefRunner.store = opts.store;
+  if (opts.hooks !== undefined) chiefRunner.hooks = opts.hooks;
+  if (opts.mcpManager) chiefRunner.mcpManager = opts.mcpManager;
+  if (opts.pluginManager) chiefRunner.pluginManager = opts.pluginManager;
   return chiefRunner;
 }
 

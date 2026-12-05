@@ -1,0 +1,16 @@
+{
+  "id": "workspace-notes",
+  "name": "Workspace Notes",
+  "version": "1.0.0",
+  "description": "Reference built-in plugin providing session scratchpad notes and lightweight tool-call audit statistics.",
+  "enabled": true,
+  "entry": "./index.js",
+  "tools": [
+    {
+      "name": "note",
+      "description": "Save, read, list, or delete named scratchpad notes during a task."
+    }
+  ],
+  "hooks": ["after_tool_call"],
+  "permissions": ["fs"]
+}

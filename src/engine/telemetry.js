@@ -1,36 +1,32 @@
 /**
  * Compute fine-grained turn execution telemetry: TTFT, pure generation TPS,
- * total turn duration, and token accounting.
- *
+ * total turn duration, and exact provider-aware KV-cache token accounting
+ * (DeepSeek native, OpenAI/Magpie/OpenRouter, Anthropic, and pi-normalized).
+ */
+import { extractUsageCacheStats } from "./cache_optimizer.js";
+
+/**
  * @param {{
  *   startedAt: number,
  *   firstTokenAt: number|null,
  *   endedAt?: number,
- *   usage?: { input?: number, output?: number, cacheRead?: number, cacheWrite?: number, input_tokens?: number, output_tokens?: number, cache_read_tokens?: number, cache_write_tokens?: number },
+ *   usage?: object,
+ *   hitPriceRatio?: number,
  * }} params
- * @returns {{
- *   ttft_ms: number,
- *   gen_ms: number,
- *   total_ms: number,
- *   tps: number,
- *   e2e_tps: number,
- *   input_tokens: number,
- *   output_tokens: number,
- *   cache_read: number,
- *   cache_write: number,
- * }}
  */
-export function computeTurnTelemetry({ startedAt, firstTokenAt, endedAt = Date.now(), usage = {} } = {}) {
+export function computeTurnTelemetry({ startedAt, firstTokenAt, endedAt = Date.now(), usage = {}, hitPriceRatio } = {}) {
   const totalMs = Math.max(0, endedAt - startedAt);
   const ttftMs = firstTokenAt !== null && Number.isFinite(firstTokenAt)
     ? Math.max(0, firstTokenAt - startedAt)
     : totalMs;
   const genMs = Math.max(0, totalMs - ttftMs);
 
-  const outputTokens = Number(usage?.output ?? usage?.output_tokens ?? 0);
-  const inputTokens = Number(usage?.input ?? usage?.input_tokens ?? 0);
-  const cacheRead = Number(usage?.cacheRead ?? usage?.cache_read_tokens ?? usage?.cache_read ?? 0);
-  const cacheWrite = Number(usage?.cacheWrite ?? usage?.cache_write_tokens ?? usage?.cache_write ?? 0);
+  const stats = extractUsageCacheStats(usage, hitPriceRatio !== undefined ? { hitPriceRatio } : {});
+  const outputTokens = stats.outputTokens;
+  const inputTokens = stats.inputTokens;
+  const cacheRead = stats.cacheHitTokens;
+  const cacheMiss = stats.cacheMissTokens;
+  const cacheWrite = stats.cacheWriteTokens;
 
   // Pure Generation TPS: tokens emitted per second during active generation
   const genSec = genMs / 1000;
@@ -39,12 +35,6 @@ export function computeTurnTelemetry({ startedAt, firstTokenAt, endedAt = Date.n
   // End-to-end TPS: tokens emitted per total turn second
   const totalSec = totalMs / 1000;
   const e2eTps = totalSec > 0 && outputTokens > 0 ? Number((outputTokens / totalSec).toFixed(1)) : 0;
-
-  // Prompt Cache Hit Rate (%): cached prompt tokens / total prompt tokens
-  const totalPromptTokens = inputTokens + cacheRead + cacheWrite;
-  const cacheHitRate = totalPromptTokens > 0
-    ? Number(((cacheRead / totalPromptTokens) * 100).toFixed(1))
-    : 0;
 
   return {
     ttft_ms: ttftMs,
@@ -56,8 +46,13 @@ export function computeTurnTelemetry({ startedAt, firstTokenAt, endedAt = Date.n
     output_tokens: outputTokens,
     cache_read: cacheRead,
     cache_read_tokens: cacheRead,
+    cache_hit_tokens: cacheRead,
+    cache_miss_tokens: cacheMiss,
     cache_write: cacheWrite,
     cache_write_tokens: cacheWrite,
-    cache_hit_rate: cacheHitRate,
+    total_prompt_tokens: stats.totalPromptTokens,
+    cache_hit_rate: stats.hitRatePct,
+    estimated_cost_savings_pct: stats.estimatedCostSavingsPct,
+    usage_protocol: stats.protocol,
   };
 }

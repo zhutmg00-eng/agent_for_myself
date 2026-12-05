@@ -25,6 +25,7 @@ import { evaluateLearningGate, buildSkillDraft } from "../skills/learn.js";
 import { judgeReviewer } from "../skills/judge.js";
 import { defaultPermissions } from "../store.js";
 import { BotRunner } from "../engine/bot.js";
+import { appendDeferredReminderToPrompt } from "../engine/cache_optimizer.js";
 
 export { DEFAULT_TURN_TIMEOUT_MS };
 
@@ -246,7 +247,7 @@ export class Room {
    * @param {{record:object, store:object, events:object, engine:object, hooks?:object,
    *          skills?:object, archetypes?:object, manager?:object}} options
    */
-  constructor({ record, store, events, engine, hooks, skills, archetypes, manager, approval, memory, telemetry, automation } = {}) {
+  constructor({ record, store, events, engine, hooks, skills, archetypes, manager, approval, memory, telemetry, automation, mcpManager, pluginManager, extraCustomToolsProvider } = {}) {
     if (!record || !record.room_id) throw new Error("Room requires a record with room_id");
     this.store = store;
     this.events = events;
@@ -255,11 +256,16 @@ export class Room {
     this.skills = skills;
     this.archetypes = archetypes;
     this.manager = manager;
-    // 审批 / 记忆 / 技能遥测 / 自动化操控：整进程单例，由 createApp 注入。
+    // 审批 / 记忆 / 技能遥测 / 自动化操控 / MCP & Plugin 管理器：整进程单例，由 createApp 注入。
     this.approval = approval || manager?.approval || null;
     this.memory = memory || manager?.memory || null;
     this.telemetry = telemetry || manager?.telemetry || null;
     this.automation = automation || manager?.automation || null;
+    this.mcpManager = mcpManager || manager?.mcpManager || null;
+    this.pluginManager = pluginManager || manager?.pluginManager || null;
+    this.extraCustomToolsProvider = typeof extraCustomToolsProvider === "function"
+      ? extraCustomToolsProvider
+      : (typeof manager?.extraCustomToolsProvider === "function" ? manager.extraCustomToolsProvider : null);
 
     this.room_id = String(record.room_id);
     this.title = record.title || "";
@@ -308,6 +314,7 @@ export class Room {
     this.pending_rounds = 0;
     this.last_round_id = null;
     this._runners = new Map(); // botId → BotRunner
+    this._lastBotMetaSig = new Map(); // botId → { memory, files, project, topic } for Zone B delta injection
     this._fileSpace = null;
     this._context = null;
     this._evidence = null;
@@ -727,10 +734,19 @@ export class Room {
       hooks: this.hooks,
       skills: this.skills,
       approval: this.approval,
+      mcpManager: this.mcpManager,
+      pluginManager: this.pluginManager,
+      permissions,
       cwd: project?.root_path || null,
       disabledToolsets: Array.isArray(this.settings?.disabled_toolsets) ? this.settings.disabled_toolsets : undefined,
-      roomContext: { roomId: this.room_id },
+      roomContext: {
+        roomId: this.room_id,
+        roomTitle: this.title,
+        fileSpace: this.fileSpace,
+        settings: this.settings,
+      },
       customTools,
+      extraCustomToolsProvider: this.extraCustomToolsProvider,
       tools: bot?.tools,
     });
     this._runners.set(id, runner);
@@ -873,15 +889,28 @@ export class Room {
     return { text: this.renderTranscript(botId), throughSeq: 0 };
   }
 
-  /** Build one member's turn instruction (CONTRACT_ROOM §4.3 templates). */
-  buildInstruction(botId, { task = null, roundMessage = "", contextText = null } = {}) {
+  /** Build one member's turn instruction (CONTRACT_ROOM §4.3 templates + Zone B delta facts). */
+  buildInstruction(botId, { task = null, roundMessage = "", contextText = null, reminders = [] } = {}) {
     const sections = [];
+    const runner = this._runners.get(String(botId));
+    const sessionWarm = Boolean(runner?.isReady);
+    const prevMeta = sessionWarm ? (this._lastBotMetaSig.get(String(botId)) || {}) : {};
+    const nextMeta = { ...prevMeta };
+
     const transcript = contextText === null ? this.renderTranscript(botId) : String(contextText);
     const titleSuffix = this.title ? `：${this.title}` : "";
     if (transcript) sections.push(`=== 群聊共享上下文（房间 ${this.room_id}${titleSuffix}） ===\n${transcript}`);
+
+    // Delta-inject memory, file index, project, and topic when the live session already
+    // received an identical snapshot on a prior turn (prevents redundant Zone B bloat while
+    // keeping Zone A 100% immutable).
     const memoryText = this.memoryBlock(botId);
-    if (memoryText) sections.push(memoryText);
-    if (this.owner_id && botId !== this.owner_id) {
+    if (memoryText && (!sessionWarm || prevMeta.memory !== memoryText)) {
+      sections.push(memoryText);
+      nextMeta.memory = memoryText;
+    }
+
+    if (this.owner_id && botId !== this.owner_id && !sessionWarm) {
       sections.push(`当前群主（老板）：${this.owner_id}。它负责分派任务与授权；按其分派执行。`);
     }
     if (this.system_notices.length) {
@@ -893,16 +922,26 @@ export class Room {
       sections.push(`=== 群主分派给你的任务 ===\n${deliveredAssignments.map((a) => `- ${a}`).join("\n")}`);
     }
     const index = this.fileIndexText();
-    if (index) {
+    if (index && (!sessionWarm || prevMeta.files !== index)) {
       sections.push(
         `=== 群文件空间（按 file_id 引用，路径可能被文件管家调整，永远以本清单为准） ===\n${index}`,
       );
+      nextMeta.files = index;
     }
     const boundProject = this.resolveProject();
-    if (boundProject?.root_path) {
+    const projectSig = boundProject?.root_path ? `${boundProject.id || ""}|${boundProject.root_path}` : "";
+    if (boundProject?.root_path && (!sessionWarm || prevMeta.project !== projectSig)) {
       sections.push(`=== 当前项目工作目录 ===\n名称：${boundProject.name}\n路径：${boundProject.root_path}`);
+      nextMeta.project = projectSig;
     }
-    if (this.topic) sections.push(`=== 群主题 ===\n${this.topic}`);
+    if (this.topic && (!sessionWarm || prevMeta.topic !== this.topic)) {
+      sections.push(`=== 群主题 ===\n${this.topic}`);
+      nextMeta.topic = this.topic;
+    }
+    if (sessionWarm) {
+      this._lastBotMetaSig.set(String(botId), nextMeta);
+    }
+
     sections.push(`=== 本轮消息 ===\n${roundMessage}`);
     if (this.isOwner(botId)) {
       sections.push(
@@ -914,7 +953,7 @@ export class Room {
     } else {
       sections.push("请以群成员身份回应本轮消息：直接给出结论/产出，简洁专业，必要时 @提及相关成员。");
     }
-    return sections.join("\n\n");
+    return appendDeferredReminderToPrompt(sections.join("\n\n"), reminders);
   }
 
   /* ------------------------------------------------------------------ say */

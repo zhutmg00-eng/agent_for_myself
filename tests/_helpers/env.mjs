@@ -19,6 +19,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after } from "node:test";
+import { isCDrivePath, assertNotC } from "../../src/cdrive_guard.js";
 
 /**
  * 测试数据根：优先 D 盘（本机约定），但允许在别的机器上退化到临时目录。
@@ -33,7 +34,7 @@ function pickTestBase() {
   ].filter(Boolean);
   for (const candidate of candidates) {
     const resolved = path.resolve(candidate);
-    if (/^[a-z]:\\/i.test(resolved) && /^c:/i.test(resolved)) continue;
+    if (isCDrivePath(resolved)) continue;
     try {
       fs.mkdirSync(path.join(resolved, "probe"), { recursive: true });
       fs.rmSync(path.join(resolved, "probe"), { recursive: true, force: true });
@@ -53,21 +54,39 @@ function safeLabel() {
 }
 
 const unique = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-export const TEST_DATA_ROOT = path.join(TEST_BASE, `${safeLabel()}-${process.pid}-${unique}`);
+export const TEST_DATA_ROOT = assertNotC(
+  path.join(TEST_BASE, `${safeLabel()}-${process.pid}-${unique}`),
+  "TEST_DATA_ROOT",
+);
 export const TEST_DB_DIR = path.join(TEST_DATA_ROOT, "data");
 export const TEST_TEMP_DIR = path.join(TEST_DATA_ROOT, "temp");
+export const TEST_CACHE_DIR = path.join(TEST_DATA_ROOT, "cache");
 
-if (/^c:/i.test(TEST_DATA_ROOT)) {
-  throw new Error(`refusing to run tests with a C: data root: ${TEST_DATA_ROOT}`);
-}
 fs.mkdirSync(TEST_DB_DIR, { recursive: true });
 fs.mkdirSync(TEST_TEMP_DIR, { recursive: true });
+fs.mkdirSync(TEST_CACHE_DIR, { recursive: true });
 
-// Must happen before any src/*.js module is loaded.
+// Must happen before any src/*.js module is loaded — keep every cache/temp/tool env off C:.
 process.env.FUSION_DATA_ROOT = TEST_DATA_ROOT;
 process.env.TEMP = TEST_TEMP_DIR;
 process.env.TMP = TEST_TEMP_DIR;
 process.env.TMPDIR = TEST_TEMP_DIR;
+process.env.XDG_CACHE_HOME = TEST_CACHE_DIR;
+process.env.XDG_DATA_HOME = TEST_DB_DIR;
+process.env.XDG_CONFIG_HOME = path.join(TEST_DATA_ROOT, ".config");
+process.env.XDG_STATE_HOME = path.join(TEST_DATA_ROOT, ".state");
+process.env.PLAYWRIGHT_BROWSERS_PATH = path.join(TEST_CACHE_DIR, "playwright");
+process.env.npm_config_cache = path.join(TEST_CACHE_DIR, "npm");
+process.env.NPM_CONFIG_CACHE = path.join(TEST_CACHE_DIR, "npm");
+process.env.BUN_INSTALL_CACHE_DIR = path.join(TEST_CACHE_DIR, "bun");
+process.env.ELECTRON_CACHE = path.join(TEST_CACHE_DIR, "electron");
+process.env.ELECTRON_BUILDER_CACHE = path.join(TEST_CACHE_DIR, "electron", "builder");
+process.env.NODE_COMPILE_CACHE = path.join(TEST_CACHE_DIR, "node-compile");
+process.env.PIP_CACHE_DIR = path.join(TEST_CACHE_DIR, "pip");
+process.env.UV_CACHE_DIR = path.join(TEST_CACHE_DIR, "uv");
+process.env.HF_HOME = path.join(TEST_CACHE_DIR, "huggingface");
+process.env.PI_CODING_AGENT_DIR = path.join(TEST_DATA_ROOT, "agents", "_shared");
+process.env.PI_CODING_AGENT_SESSION_DIR = path.join(TEST_DATA_ROOT, "sessions");
 // Keep the logger from drowning TAP output.
 process.env.FUSION_VERBOSE = "0";
 

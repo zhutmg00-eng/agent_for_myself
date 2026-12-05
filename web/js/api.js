@@ -241,6 +241,19 @@ export const api = {
   /* 实时性能监控（Recharts 面板数据源） */
   perf: () => request("/api/perf", { timeout: 6000 }),
 
+  /* MCP 服务器与插件生态（优雅降级：后端未挂载时返回 404 由视图静默展示就绪态） */
+  mcpStatus: () => request("/api/mcp/status", { timeout: 6000 }),
+  reloadMcp: () => request("/api/mcp/reload", { method: "POST", body: {}, timeout: 10000 }),
+  toggleMcpServer: (name, enabled) =>
+    request(`/api/mcp/servers/${encodeURIComponent(name)}/toggle`, { method: "POST", body: { enabled: Boolean(enabled) }, timeout: 8000 }),
+  reconnectMcpServer: (name) =>
+    request(`/api/mcp/servers/${encodeURIComponent(name)}/connect`, { method: "POST", body: {}, timeout: 10000 }),
+  pluginsStatus: () => request("/api/plugins/status", { timeout: 6000 }),
+  reloadPlugins: () => request("/api/plugins/reload", { method: "POST", body: {}, timeout: 10000 }),
+  togglePlugin: (id, enabled) =>
+    request(`/api/plugins/${encodeURIComponent(id)}/${enabled ? "enable" : "disable"}`, { method: "POST", body: { enabled: Boolean(enabled) }, timeout: 8000 }),
+  cdriveAudit: () => request("/api/system/cdrive-audit", { timeout: 6000 }),
+
   /* 项目目录管理与文件浏览 */
   projects: () => request("/api/projects", { timeout: 8000 }),
   project: (id) => request(`/api/projects/${encodeURIComponent(id)}`, { timeout: 8000 }),

@@ -103,6 +103,8 @@ test("store: room members keep insertion order and merge permission patches", ()
     can_speak: true,
     context_access: "full",
     can_create_subgroup: true,
+    can_use_browser: false,
+    can_use_computer: false,
     allowed_tool_overrides: null,
   });
   assert.equal(rows[1].permissions.can_speak, true);
@@ -343,6 +345,8 @@ test("store: makeId/defaultPermissions helpers keep the documented shape", () =>
     can_speak: true,
     context_access: "full",
     can_create_subgroup: false,
+    can_use_browser: false,
+    can_use_computer: false,
     allowed_tool_overrides: null,
   });
   assert.equal(defaultPermissions({ can_speak: false }).can_speak, false);

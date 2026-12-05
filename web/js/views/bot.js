@@ -13,6 +13,7 @@ import {
   buildModelSelectOptionsHTML, promptCustomModel, CUSTOM_MODEL_VALUE, formatModelShort,
 } from "../models.js";
 import { renderMarkdown } from "../markdown.js";
+import { splitThink, thinkingPanelHTML, bindThinkingPanels, ensureThinkingTicker } from "../thinking.js";
 import { toolsClusterHTML } from "./group.js";
 import { openProjectModal } from "./projects.js";
 
@@ -379,6 +380,14 @@ export class BotView {
       if (m.model) metaParts.push(formatModelShort(m.model, state.models));
       if (tel?.tps) metaParts.push(`${Number(tel.tps).toFixed(1)} tok/s`);
       if (tel?.ttft_ms) metaParts.push(`TTFT ${Math.round(tel.ttft_ms)}ms`);
+      const rawCachePct = tel?.cache_hit_rate_pct ?? (tel?.cache_hit_rate != null ? Number(tel.cache_hit_rate) * (Number(tel.cache_hit_rate) <= 1 ? 100 : 1) : null);
+      const cacheBadge = rawCachePct != null && Number.isFinite(Number(rawCachePct)) && Number(rawCachePct) > 0
+        ? `<span class="msg-cache-pill" title="KV-Cache 命中率">${ICONS.gauge}<span>KV ${Math.round(Number(rawCachePct))}%</span></span>`
+        : "";
+      const think = splitThink(m.content || "");
+      const thinkPanel = think.hasThink
+        ? thinkingPanelHTML({ text: think.thinking, live: false, ms: m.thinkMs ?? null })
+        : "";
       return `
         <div class="msg-row is-bot is-assistant">
           <div class="msg-av">${avatar(this.botId, 30)}</div>
@@ -386,10 +395,12 @@ export class BotView {
             <div class="msg-head">
               <span class="msg-name">${escapeHtml(p.name)}</span>
               <span class="tag is-xs">${escapeHtml(p.role)}</span>
+              ${cacheBadge}
               <span class="msg-time">${escapeHtml(formatTime(m.ts))}</span>
             </div>
+            ${thinkPanel}
             ${toolsClusterHTML(m.tools || [])}
-            <div class="bubble markdown-body">${renderMarkdown(m.content || "")}</div>
+            <div class="bubble markdown-body">${renderMarkdown(think.hasThink ? (think.answer || "") : (m.content || ""))}</div>
             ${metaParts.length ? `<div class="dm-msg-telemetry">${escapeHtml(metaParts.join(" · "))}</div>` : ""}
           </div>
         </div>`;
@@ -416,6 +427,29 @@ export class BotView {
 
     feedEl.innerHTML = rows.join("");
     this.bindToolCards(feedEl);
+    bindThinkingPanels(feedEl);
+    ensureThinkingTicker();
+    $$(".code-copy", feedEl).forEach((btn) => {
+      btn.onclick = async (ev) => {
+        ev.stopPropagation();
+        const codeText = btn.closest(".code-block")?.querySelector("pre code")?.innerText
+          || btn.closest(".code-block")?.querySelector("pre")?.innerText
+          || "";
+        try {
+          await navigator.clipboard.writeText(codeText);
+          btn.classList.add("is-copied");
+          const label = btn.querySelector(".code-copy-text");
+          if (label) label.textContent = "已复制";
+          toast("代码已复制", "success");
+          setTimeout(() => {
+            btn.classList.remove("is-copied");
+            if (label) label.textContent = "复制";
+          }, 1500);
+        } catch {
+          toast("复制代码失败", "error");
+        }
+      };
+    });
 
     if (wasNearBottom || this.isLatched) {
       scrollToBottom(bodyEl, false);

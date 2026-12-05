@@ -44,6 +44,7 @@ import {
   ensureDirs,
   assertNotC,
   piPackageCandidates,
+  getCDriveAuditReport,
 } from "../config.js";
 import { createLogger, readTail } from "../log.js";
 import { EventBus } from "../events.js";
@@ -57,6 +58,8 @@ import {
   readProjectFilePreview,
 } from "../projects.js";
 import { setExtraWorkspaceRoots } from "../approval.js";
+import { getMcpManager, handleMcpRoute } from "../mcp/index.js";
+import { getPluginManager, handlePluginRoute, BUILTIN_PLUGINS_DIR } from "../plugins/index.js";
 
 const log = createLogger("api");
 
@@ -603,6 +606,45 @@ export async function createApp(options = {}) {
     app.wiring.automation = "injected";
   }
 
+  /* Projects: seed default workspace project if none exists & sync approval roots */
+  seedDefaultProject(app);
+  syncProjectWorkspaceRoots(app);
+
+  /* Native MCP manager & Plugin registry (initialized BEFORE RoomManager & DirectChatManager so DI works) */
+  const projDir = activeProjectDir(app);
+  try {
+    app.mcp = options.mcp || getMcpManager({ dataRoot: DATA_ROOT });
+    app.mcp.loadConfig({ projectDir: projDir });
+    app.wiring.mcp = "ok";
+  } catch (err) {
+    app.wiring.mcp = "error";
+    app.errors.mcp = errorMessage(err);
+    log.warn("mcp manager init degraded:", errorMessage(err));
+  }
+
+  try {
+    app.plugins =
+      options.plugins ||
+      getPluginManager({
+        dataRoot: DATA_ROOT,
+        mcpManager: app.mcp || null,
+        extraDirs: [BUILTIN_PLUGINS_DIR],
+      });
+    if (typeof app.plugins.setMcpManager === "function") {
+      app.plugins.setMcpManager(app.mcp || null);
+    }
+    await app.plugins.loadAll({
+      projectDir: projDir,
+      extraDirs: [BUILTIN_PLUGINS_DIR],
+      autoConnectMcp: false,
+    });
+    app.wiring.plugins = "ok";
+  } catch (err) {
+    app.wiring.plugins = "error";
+    app.errors.plugins = errorMessage(err);
+    log.warn("plugin manager init degraded:", errorMessage(err));
+  }
+
   /* rooms */
   app.rooms = options.rooms || null;
   if (!app.rooms) {
@@ -623,6 +665,8 @@ export async function createApp(options = {}) {
           telemetry: app.telemetry,
           curator: app.curator,
           automation: app.automation,
+          mcpManager: app.mcp || null,
+          pluginManager: app.plugins || null,
         });
         app.wiring.rooms = "ok";
         if (typeof app.rooms.restore === "function") await app.rooms.restore();
@@ -686,10 +730,6 @@ export async function createApp(options = {}) {
     });
   }
 
-  /* Projects: seed default workspace project if none exists & sync approval roots */
-  seedDefaultProject(app);
-  syncProjectWorkspaceRoots(app);
-
   /* Direct 1-on-1 Private Chat manager */
   app.dm = options.dm || new DirectChatManager({
     store: app.store,
@@ -702,9 +742,35 @@ export async function createApp(options = {}) {
     memory: app.memory,
     automation: app.automation,
     perfMonitor: app.perfMonitor,
+    mcpManager: app.mcp || null,
+    pluginManager: app.plugins || null,
   });
 
   return app;
+}
+
+function activeProjectDir(app) {
+  try {
+    const activeId = app.store?.getActiveProjectId?.();
+    if (!activeId) return null;
+    const proj = app.store?.getProject?.(activeId);
+    return proj?.root_path || null;
+  } catch {
+    return null;
+  }
+}
+
+function cdriveSummaryQuiet() {
+  try {
+    const r = getCDriveAuditReport();
+    return {
+      ok: Boolean(r?.ok),
+      score: Number(r?.score ?? 0),
+      violationCount: Number(r?.violationCount ?? 0),
+    };
+  } catch {
+    return { ok: false, score: 0, violationCount: 1 };
+  }
 }
 
 function seedDefaultProject(app) {
@@ -786,6 +852,16 @@ async function disposeApp(app) {
     app.disposeChief?.();
   } catch (err) {
     log.debug("disposeChief failed:", errorMessage(err));
+  }
+  try {
+    await app.plugins?.dispose?.();
+  } catch (err) {
+    log.debug("plugins.dispose failed:", errorMessage(err));
+  }
+  try {
+    await app.mcp?.dispose?.();
+  } catch (err) {
+    log.debug("mcp.dispose failed:", errorMessage(err));
   }
   try {
     await app.automation?.browser?.killAll?.();
@@ -2470,6 +2546,9 @@ async function runChiefForTicket(app, ticket, prompt) {
       engine: app.engine,
       events: app.events,
       store: app.store,
+      hooks: app.hooksModule,
+      mcpManager: app.mcp || null,
+      pluginManager: app.plugins || null,
       thread_id: ticket.thread_id,
       ticket_id: ticket.id,
       publishTaskEvents: false,
@@ -2601,6 +2680,7 @@ async function handleApi(app, req, res, url) {
       sse_clients: app.sse.size,
       requests: app.stats.requests,
       uptime_ms: Date.now() - app.startedAt,
+      cdrive_isolation: cdriveSummaryQuiet(),
       wiring: app.wiring,
       errors: isEmptyObject(app.errors) ? undefined : app.errors,
     });
@@ -2609,6 +2689,27 @@ async function handleApi(app, req, res, url) {
   /* E02 stats */
   if (method === "GET" && pathname === "/api/stats") {
     return sendJson(res, 200, statsPayload(app));
+  }
+
+  /* System C: drive isolation audit report */
+  if (method === "GET" && pathname === "/api/system/cdrive-audit") {
+    return sendJson(res, 200, getCDriveAuditReport());
+  }
+
+  /* Native MCP & Plugin management APIs */
+  if (pathname === "/api/mcp" || pathname.startsWith("/api/mcp/")) {
+    const handled = await handleMcpRoute(req, res, pathname, {
+      manager: app.mcp,
+      projectDir: activeProjectDir(app),
+    });
+    if (handled) return;
+  }
+  if (pathname === "/api/plugins" || pathname.startsWith("/api/plugins/")) {
+    const handled = await handlePluginRoute(req, res, pathname, {
+      manager: app.plugins,
+      projectDir: activeProjectDir(app),
+    });
+    if (handled) return;
   }
 
   /* Real-time system & token performance metrics (Recharts monitor) */
@@ -2622,7 +2723,10 @@ async function handleApi(app, req, res, url) {
     const snap = app.perfMonitor
       ? app.perfMonitor.snapshot({ storeUsage, uptimeMs: Date.now() - app.startedAt })
       : new PerfMonitor().snapshot({ storeUsage, uptimeMs: Date.now() - app.startedAt });
-    return sendJson(res, 200, snap);
+    return sendJson(res, 200, {
+      ...snap,
+      cdrive_isolation: cdriveSummaryQuiet(),
+    });
   }
 
   /* E03 context */
@@ -3678,7 +3782,8 @@ export async function startServer(options = {}) {
     const candidate = requestedPort + attempt;
     try {
       server = await listenOnce(handler, host, candidate);
-      actualPort = candidate;
+      const bound = typeof server.address === "function" ? server.address() : null;
+      actualPort = bound && typeof bound === "object" && bound.port ? bound.port : candidate;
       lastError = null;
       break;
     } catch (err) {

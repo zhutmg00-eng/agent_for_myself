@@ -92,6 +92,8 @@ function banner(env, serverInfo) {
     "    POST /api/rooms/{id}/say        在群里发言（立即返回，回合后台跑）",
     "    GET  /api/thread/{id}/events    事件回放",
     "    GET  /api/skills                技能库          GET /api/hooks 治理规则",
+    "    GET  /api/mcp/status            MCP 服务        GET /api/plugins/status 扩展插件",
+    "    GET  /api/system/cdrive-audit   C 盘隔离审计",
     "    GET  /api/events                SSE 事件流",
     "    GET  /api/stats                 用量统计",
     "    GET  /                          前端页面",
@@ -142,6 +144,8 @@ async function main() {
   log.info(`data root: ${config.DATA_ROOT}`);
 
   const { startServer } = await import("./api/server.js");
+  const { getMcpManager } = await import("./mcp/index.js");
+  const { getPluginManager } = await import("./plugins/index.js");
 
   let serverInfo;
   try {
@@ -171,6 +175,17 @@ async function main() {
       await serverInfo.close();
     } catch (err) {
       process.stderr.write(`[AgentFusion] 关闭时出错: ${err?.message || err}\n`);
+    }
+    // Defensive cleanup so no stdio MCP child process or plugin resource is ever orphaned
+    try {
+      await getPluginManager().dispose();
+    } catch {
+      /* already disposed */
+    }
+    try {
+      await getMcpManager().dispose();
+    } catch {
+      /* already disposed */
     } finally {
       clearTimeout(timer);
     }

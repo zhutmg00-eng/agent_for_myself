@@ -16,12 +16,22 @@ import path from "node:path";
 import { DIRS, assertNotC, ensureDirs, piProjectSettings, TOOL_OUTPUT_CLAMP } from "../config.js";
 import { createLogger } from "../log.js";
 import { loadPi } from "./pi.js";
-import { archetypeOf, personaFor, roomContextBlock, ROOM_TOOL_NAMES, toolsetFor } from "./archetypes.js";
+import { archetypeOf, extensionPolicyForBot, personaFor, roomContextBlock, ROOM_TOOL_NAMES, toolsetFor } from "./archetypes.js";
 import { createHooksExtension } from "../hooks.js";
+import { getMcpCustomTools } from "../mcp/index.js";
+import { getPluginCustomTools, getPluginManager } from "../plugins/index.js";
 import { CORE_TOOLS, toolsForRole, resolveToolsets } from "../toolsets.js";
-import { clampToolOutput } from "./clamp.js";
+import { clampToolOutput, spoolToolOutput } from "./clamp.js";
 import { computeTurnTelemetry } from "./telemetry.js";
-import { buildStableRoomAppendix, createCacheOptimizerExtension } from "./cache_optimizer.js";
+import {
+  buildStableRoomAppendix,
+  canonicalizeTools,
+  createCacheOptimizerExtension,
+  extractUsageCacheStats,
+  appendDeferredReminderToPrompt,
+  PrefixCacheTracker,
+  PrefixReusingCompactor,
+} from "./cache_optimizer.js";
 import {
   FileReadTracker,
   ToolLoopGuard,
@@ -51,21 +61,23 @@ export function assistantText(message) {
   return "";
 }
 
-/** Normalise pi's Usage into the flat shape the UI/store expect. */
+/** Normalise raw (DeepSeek/OpenAI/Anthropic) or pi Usage into the flat shape the UI/store expect. */
 export function normalizeUsage(usage) {
-  if (!usage || typeof usage !== "object") return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0 };
-  const input = Number(usage.input || 0);
-  const output = Number(usage.output || 0);
-  const cacheRead = Number(usage.cacheRead || 0);
-  const cacheWrite = Number(usage.cacheWrite || 0);
-  const cost = Number(usage.cost?.total ?? usage.cost ?? 0) || 0;
+  if (!usage || typeof usage !== "object") {
+    return { input: 0, output: 0, cacheRead: 0, cacheMiss: 0, cacheWrite: 0, totalPromptTokens: 0, total: 0, cost: 0, cacheHitRatePct: 0 };
+  }
+  const stats = extractUsageCacheStats(usage);
   return {
-    input,
-    output,
-    cacheRead,
-    cacheWrite,
-    total: Number(usage.totalTokens || input + output + cacheRead + cacheWrite),
-    cost,
+    input: stats.inputTokens,
+    output: stats.outputTokens,
+    cacheRead: stats.cacheHitTokens,
+    cacheMiss: stats.cacheMissTokens,
+    cacheWrite: stats.cacheWriteTokens,
+    totalPromptTokens: stats.totalPromptTokens,
+    total: stats.totalTokens,
+    cost: stats.cost,
+    cacheHitRatePct: stats.hitRatePct,
+    protocol: stats.protocol,
   };
 }
 
@@ -124,8 +136,18 @@ export class BotRunner {
     this.roomContext = options.roomContext || {};
     this._cwdOverride = options.cwd ? String(options.cwd).trim() : null;
     this.customTools = Array.isArray(options.customTools) ? [...options.customTools] : [];
+    this.extraCustomToolsProvider = typeof options.extraCustomToolsProvider === "function"
+      ? options.extraCustomToolsProvider
+      : null;
+    this.mcpManager = options.mcpManager || null;
+    this.pluginManager = options.pluginManager || null;
+    this.permissions = options.permissions && typeof options.permissions === "object" ? { ...options.permissions } : {};
     this.roomTools = Array.isArray(this.bot.room_tools) ? [...this.bot.room_tools] : [];
     this.readOnly = options.readOnly !== undefined ? Boolean(options.readOnly) : Boolean(this.bot.read_only);
+    this.executionMode = this.readOnly ? "read_only" : String(options.executionMode || "exec");
+    this._pendingReminders = [];
+    this.cacheTracker = null;
+    this.compactor = null;
     this.tools = Array.isArray(options.tools)
       ? [...options.tools]
       : Array.isArray(this.bot.tools) && this.bot.tools.length
@@ -229,10 +251,110 @@ export class BotRunner {
     });
   }
 
-  /** Names of the tools this bot should have active. */
+  /**
+   * Single integration choke point for resolving all custom tools (room + browser +
+   * computer + MCP + plugin tools) into a canonically sorted, deduplicated catalog
+   * so Zone A `tools[]` stays byte-identical across turns and restarts.
+   */
+  resolveExtraCustomTools() {
+    const merged = [];
+    const seen = new Set();
+    const pushTools = (list) => {
+      if (!Array.isArray(list)) return;
+      for (const tool of list) {
+        if (!tool || typeof tool !== "object") continue;
+        const name = String(tool.name || tool.function?.name || "").trim();
+        if (!name || seen.has(name)) continue;
+        seen.add(name);
+        merged.push(tool);
+      }
+    };
+    pushTools(this.customTools);
+
+    // Mount MCP & Plugin custom tools according to bot/room extension policy
+    // (canonically sorted and frozen in Zone A so KV prefix cache stays 100% stable).
+    const effectiveDisabled = [
+      ...(Array.isArray(this.bot?.disabled_toolsets) ? this.bot.disabled_toolsets : []),
+      ...(Array.isArray(this.disabledToolsets) ? this.disabledToolsets : []),
+    ];
+    const policy = extensionPolicyForBot(
+      { ...this.bot, disabled_toolsets: effectiveDisabled },
+      this.permissions || {},
+    );
+    if (policy.mcp) {
+      try {
+        pushTools(getMcpCustomTools({
+          botId: this.botId,
+          allowedServers: policy.allowedMcpServers,
+          projectDir: this._cwdOverride,
+          readOnly: this.readOnly,
+          manager: this.mcpManager || null,
+        }));
+      } catch (err) {
+        log.warn("getMcpCustomTools failed", err?.message || err);
+      }
+    }
+    if (policy.plugins) {
+      try {
+        pushTools(getPluginCustomTools({
+          botId: this.botId,
+          readOnly: this.readOnly,
+          manager: this.pluginManager || null,
+        }));
+      } catch (err) {
+        log.warn("getPluginCustomTools failed", err?.message || err);
+      }
+    }
+
+    if (typeof this.extraCustomToolsProvider === "function") {
+      try {
+        pushTools(this.extraCustomToolsProvider({
+          bot: this.bot,
+          botId: this.botId,
+          roomId: this.roomId,
+          cwd: this.cwd,
+          readOnly: this.readOnly,
+        }));
+      } catch (err) {
+        log.warn("extraCustomToolsProvider failed", err?.message || err);
+      }
+    }
+    return canonicalizeTools(merged) || [];
+  }
+
+  /** Queue a deferred `<system-reminder>` for Zone B (latest user turn tail). Never mutates Zone A. */
+  queueReminder(entry) {
+    if (!entry) return;
+    this._pendingReminders.push(entry);
+  }
+
+  /**
+   * Switch execution mode (`"exec"` | `"plan"` | `"read_only"`) WITHOUT mutating the frozen
+   * static `tools[]` catalog (`dsh-plan-mode` invariant: tool catalog stays identical across modes
+   * for request-cache stability; permissions are enforced at runtime + deferred Zone B reminder).
+   */
+  setExecutionMode(mode, { reason = "" } = {}) {
+    const nextMode = ["exec", "plan", "read_only"].includes(String(mode)) ? String(mode) : "exec";
+    if (nextMode === this.executionMode) return false;
+    const prevMode = this.executionMode;
+    this.executionMode = nextMode;
+    const modeRule = nextMode === "plan"
+      ? "You are now in PLAN MODE. Explore and plan only; do NOT execute mutating file/shell tools. Tool catalog remains unchanged for KV-cache stability."
+      : nextMode === "read_only"
+        ? "You are now in READ-ONLY MODE. Do NOT invoke mutating tools. Tool catalog remains unchanged for KV-cache stability."
+        : "You are now in EXEC MODE. Full authorized tool execution is enabled.";
+    this.queueReminder({
+      kind: "mode-transition",
+      content: `${prevMode} -> ${nextMode}. ${modeRule}${reason ? ` (${reason})` : ""}`,
+    });
+    return true;
+  }
+
+  /** Names of the tools this bot should have active (deterministically sorted for cache stability). */
   activeToolNames() {
+    const allCustom = this.resolveExtraCustomTools();
     const customNames = [];
-    for (const tool of this.customTools) {
+    for (const tool of allCustom) {
       const name = String(tool?.name || "");
       if (name) customNames.push(name);
     }
@@ -259,10 +381,12 @@ export class BotRunner {
 
     // 末端严格减除：disabled 里写工具名或工具集名都生效（Hermes disabled_toolsets 语义）。
     const enabled = resolveToolsets([], { disabled: this.disabledToolsets, extra: names });
-    return enabled.filter((name) => {
-      if (!this.readOnly) return true;
-      return !MUTATING_TOOLS.includes(name);
-    });
+    return enabled
+      .filter((name) => {
+        if (!this.readOnly) return true;
+        return !MUTATING_TOOLS.includes(name);
+      })
+      .sort();
   }
 
   /** Lazily create the underlying pi AgentSession. */
@@ -299,10 +423,19 @@ export class BotRunner {
 
     const settingsManager = pi.SettingsManager.create(cwd, this.agentDir);
     // 审批上下文必须**按 (roomId, botId) 传**：session 缓存与拒绝熔断都按这个键隔离。
+    let pluginMgr = this.pluginManager;
+    if (!pluginMgr) {
+      try {
+        pluginMgr = getPluginManager();
+      } catch {
+        pluginMgr = null;
+      }
+    }
     const hooksExtension = createHooksExtension(this.hooks, {
       approval: this.approval,
       approvalContext: { roomId: this.roomId, botId: this.botId },
       approvalTimeoutMs: this.approvalTimeoutMs,
+      pluginManager: pluginMgr,
       onViolation: (info) => this._publish("tool_blocked", info),
       onApprovalRequested: (request, detail) => {
         this._publish("approval_requested", {
@@ -331,6 +464,10 @@ export class BotRunner {
     const fileTracker = new FileReadTracker();
     const loopGuard = new ToolLoopGuard();
     const sessionKey = this.roomId ? `room:${this.roomId}:${this.botId}` : `dm:${this.botId}`;
+    const cacheTracker = new PrefixCacheTracker({ sessionKey });
+    const compactor = new PrefixReusingCompactor();
+    this.cacheTracker = cacheTracker;
+    this.compactor = compactor;
     const reportToolAccuracy = (metric) => {
       void this._publish("tool_accuracy", {
         member: this.botId,
@@ -346,6 +483,7 @@ export class BotRunner {
       });
     };
 
+    const resolvedCustomTools = this.resolveExtraCustomTools();
     const extensions = [
       hooksExtension,
       this._createGuardExtension(),
@@ -353,6 +491,9 @@ export class BotRunner {
         sessionKey,
         modelId: model.id,
         supportsLongTtl: Boolean(model.compat?.supportsLongCacheRetention),
+        freezeToolCatalog: true,
+        tracker: cacheTracker,
+        compactor,
         onMetrics: reportCacheMetrics,
       }),
       createToolAccuracyExtension({
@@ -390,7 +531,7 @@ export class BotRunner {
       sessionManager,
       resourceLoader: loader,
       tools: this.activeToolNames(),
-      customTools: this.customTools,
+      customTools: resolvedCustomTools,
       thinkingLevel: this.bot.thinking_level || "off",
     });
 
@@ -416,17 +557,22 @@ export class BotRunner {
     return session;
   }
 
-  /** Read-only archetypes get a hard block at the extension layer. */
+  /** Read-only archetypes and runtime plan/read_only modes get a hard block without mutating `tools[]`. */
   _createGuardExtension() {
-    const readOnly = this.readOnly;
     const botId = this.botId;
     return (pi) => {
-      if (!readOnly) return;
       pi.on("tool_call", async (event) => {
+        const restricted = this.readOnly || this.executionMode === "plan" || this.executionMode === "read_only";
+        if (!restricted) return undefined;
         const name = String(event?.toolName || "");
         if (MUTATING_TOOLS.includes(name)) {
-          log.warn(`${botId} (read-only) attempted ${name}; blocked`);
-          return { block: true, reason: `只读成员（${botId}）不能使用 ${name} 修改文件或执行命令。` };
+          log.warn(`${botId} (mode=${this.executionMode}) attempted ${name}; blocked`);
+          return {
+            block: true,
+            reason: this.executionMode === "plan"
+              ? `当前处于规划模式（plan mode），禁止执行变更类工具 ${name}。工具目录保持不变以维持缓存命中率。`
+              : `只读成员（${botId}）不能使用 ${name} 修改文件或执行命令。`,
+          };
         }
         return undefined;
       });
@@ -448,11 +594,18 @@ export class BotRunner {
     };
   }
 
-  /** Tool output clamp extension: proactively truncates massive tool outputs at pi extension middleware. */
+  /**
+   * Tier-0 Append-Time Tool-Output Spooling extension:
+   * Spools large tool outputs (>8192 chars default) to a non-C: file and returns a
+   * deterministic `<persisted-output>` head+tail stub BEFORE entering history so
+   * historical messages never need retroactive cache-busting truncation.
+   */
   _createToolOutputClampExtension() {
     const roomId = this.roomId;
     const botId = this.botId;
-    const maxChars = this.roomContext?.settings?.tool_output_clamp_chars || TOOL_OUTPUT_CLAMP.maxChars;
+    const thresholdChars = this.roomContext?.settings?.tool_output_clamp_chars
+      ?? Number(process.env.FUSION_SPOOL_THRESHOLD_CHARS || 8192);
+    const useLegacy = process.env.FUSION_SPOOL_FORMAT === "legacy";
 
     return (pi) => {
       pi.on("tool_result", async (event) => {
@@ -463,15 +616,23 @@ export class BotRunner {
         const newContent = [];
 
         for (const block of event.content) {
-          if (block && block.type === "text" && typeof block.text === "string" && block.text.length > maxChars) {
+          if (block && block.type === "text" && typeof block.text === "string" && block.text.length > thresholdChars) {
             hasClamped = true;
-            const res = clampToolOutput(block.text, {
-              maxChars,
-              toolName: event.toolName,
-              toolCallId: event.toolCallId,
-              fileSpace: this.roomContext?.fileSpace,
-              roomId,
-            });
+            const res = useLegacy
+              ? clampToolOutput(block.text, {
+                  maxChars: thresholdChars,
+                  toolName: event.toolName,
+                  toolCallId: event.toolCallId,
+                  fileSpace: this.roomContext?.fileSpace,
+                  roomId,
+                })
+              : spoolToolOutput(block.text, {
+                  thresholdChars,
+                  toolName: event.toolName,
+                  toolCallId: event.toolCallId,
+                  fileSpace: this.roomContext?.fileSpace,
+                  roomId,
+                });
             newContent.push({ type: "text", text: res.text });
           } else {
             newContent.push(block);
@@ -479,12 +640,13 @@ export class BotRunner {
         }
 
         if (hasClamped) {
-          log.info(`[${botId}] clamped tool output for ${event.toolName}`);
+          log.info(`[${botId}] spooled large tool output for ${event.toolName}`);
           return {
             content: newContent,
             details: {
               ...(event.details || {}),
               is_clamped: true,
+              is_spooled: !useLegacy,
             },
           };
         }
@@ -529,9 +691,13 @@ export class BotRunner {
     }
   }
 
-  async _runTurn({ prompt, signal, onToolEvent } = {}) {
+  async _runTurn({ prompt, signal, onToolEvent, reminders = [] } = {}) {
     const startedAt = Date.now();
-    const promptText = String(prompt ?? "");
+    const deferred = [
+      ...this._pendingReminders.splice(0),
+      ...(Array.isArray(reminders) ? reminders : []),
+    ];
+    const promptText = appendDeferredReminderToPrompt(String(prompt ?? ""), deferred);
     const toolsUsed = [];
     /** 每个工具调用的结局（名称/成功与否/结果摘要）——群聊层用它判断 observed vs prepared。 */
     const toolResults = [];

@@ -12,6 +12,7 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
+import { buildIsolatedChildEnv } from "../src/config.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -49,7 +50,7 @@ async function waitHealth(timeoutMs = 60000) {
 function startServer() {
   const child = spawn(NODE, [path.join(ROOT, "src", "main.js"), "--port", String(PORT)], {
     cwd: ROOT,
-    env: { ...process.env, FUSION_DATA_ROOT: process.env.FUSION_DATA_ROOT || "D:\\AgentFusion" },
+    env: buildIsolatedChildEnv({}, { isolateAppData: true }),
     stdio: ["ignore", "pipe", "pipe"],
   });
   const out = [];

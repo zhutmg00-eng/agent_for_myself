@@ -88,7 +88,45 @@ export const TOOLSETS = deepFreeze({
 
   // 占位：pi 侧暂无内置联网工具；接入搜索/MCP 后把名字补进这里。
   web: ts("联网面：pi 侧暂无内置联网工具，预留占位（接入搜索/MCP 后填充）"),
+
+  // 动态扩展面：MCP 服务工具与扩展插件工具（由 McpManager / PluginManager 按会话权限动态挂载，
+  // 静态 tools 为空数组以保持内置工具全集与声明序稳定）。
+  mcp: ts("MCP 外部服务面：挂载已启用的 MCP 服务器工具（mcp__<server>__<tool>），按服务器白名单动态展开"),
+  plugins: ts("扩展插件面：挂载已启用的插件自定义工具（plugin__<id>__<tool>），按插件权限声明动态展开"),
 });
+
+/** 动态展开类工具集（本身静态 tools 为空，由运行时扩展管理器按权限填充）。 */
+export const DYNAMIC_TOOLSETS = Object.freeze(["web", "mcp", "plugins"]);
+
+/** 是否属于动态展开工具集（mcp / plugins / web）。 */
+export function isDynamicToolset(name) {
+  return DYNAMIC_TOOLSETS.includes(clean(name));
+}
+
+/**
+ * 按 toolset 开关与只读约束过滤动态挂载的 MCP / Plugin 工具定义。
+ * @param {object[]} tools pi ToolDefinition[]
+ * @param {{ disabledToolsets?: string[], readOnly?: boolean }} [options]
+ * @returns {object[]}
+ */
+export function filterDynamicTools(tools, { disabledToolsets = [], readOnly = false } = {}) {
+  if (!Array.isArray(tools) || tools.length === 0) return [];
+  const disabled = new Set(dedupeNames(disabledToolsets));
+  const disableAll = disabled.has("all") || disabled.has("*");
+  const disableMcp = disableAll || disabled.has("mcp");
+  const disablePlugins = disableAll || disabled.has("plugins");
+
+  return tools.filter((tool) => {
+    const name = clean(tool?.name);
+    if (!name || disabled.has(name)) return false;
+    const isMcp = name.startsWith("mcp__") || tool?.metadata?.source === "mcp";
+    const isPlugin = name.startsWith("plugin__") || tool?.metadata?.source === "plugin";
+    if (isMcp && disableMcp) return false;
+    if (isPlugin && disablePlugins) return false;
+    if (readOnly && !tool?.metadata?.readOnly && !tool?.annotations?.readOnlyHint) return false;
+    return true;
+  });
+}
 
 /**
  * 会话姿态（对齐 Hermes：`_CODING_TOOLS` toolsets.py:64 就是「核心工具减掉一批」）。

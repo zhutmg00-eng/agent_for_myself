@@ -43,57 +43,57 @@ export const PROFILES = {
   ChiefRouter: {
     name: "Chief", role: "总管", tagline: "拆解目标 · 调度团队 · 汇总结果",
     badge: "chief", glyph: "chief",
-    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
+    color: "var(--text)", darkColor: "var(--text)", tone: "indigo",
   },
   chief: {
     name: "Chief", role: "总管", tagline: "拆解目标 · 调度团队 · 汇总结果",
     badge: "chief", glyph: "chief",
-    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
+    color: "var(--text)", darkColor: "var(--text)", tone: "indigo",
   },
   boss: {
     name: "Boss", role: "群主", tagline: "分派任务 · 授权 · 决定共享范围",
     badge: "群主", glyph: "boss",
-    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
+    color: "var(--text)", darkColor: "var(--text)", tone: "amber",
   },
   coder: {
     name: "Coder", role: "工程师", tagline: "写代码 · 改文件 · 跑命令",
     badge: "coder", glyph: "coder",
-    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
+    color: "var(--text)", darkColor: "var(--text)", tone: "blue",
   },
   reviewer: {
     name: "Reviewer", role: "审查员", tagline: "验收 · 查漏 · 复核产出",
     badge: "review", glyph: "reviewer",
-    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
+    color: "var(--text)", darkColor: "var(--text)", tone: "emerald",
   },
   librarian: {
     name: "Librarian", role: "文件管家", tagline: "群文件空间 · 归档 · 同步路径",
     badge: "files", glyph: "librarian",
-    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
+    color: "var(--text)", darkColor: "var(--text)", tone: "teal",
   },
   explore: {
     name: "Explore", role: "侦察员", tagline: "只读搜索 · 快速定位",
     badge: "explore", glyph: "explore",
-    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
+    color: "var(--text)", darkColor: "var(--text)", tone: "cyan",
   },
   plan: {
     name: "Plan", role: "架构师", tagline: "方案设计 · 文件清单",
     badge: "plan", glyph: "plan",
-    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
+    color: "var(--text)", darkColor: "var(--text)", tone: "violet",
   },
   planner: {
     name: "Planner", role: "规划师", tagline: "拆解 · 排期 · 依赖与风险",
     badge: "plan", glyph: "plan",
-    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
+    color: "var(--text)", darkColor: "var(--text)", tone: "violet",
   },
   writer: {
     name: "Writer", role: "文案", tagline: "文档 · 文案 · 结构化表达",
     badge: "writer", glyph: "writer",
-    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
+    color: "var(--text)", darkColor: "var(--text)", tone: "rose",
   },
   analyst: {
     name: "Analyst", role: "分析师", tagline: "数据 · 指标 · 可验证的结论",
     badge: "analyst", glyph: "analyst",
-    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
+    color: "var(--text)", darkColor: "var(--text)", tone: "sky",
   },
   general: {
     name: "General", role: "执行者", tagline: "通用任务 · 工具执行",
@@ -158,7 +158,7 @@ export function brandMarkSvg(size = 24) {
     <circle cx="12" cy="5" r="2.2" fill="currentColor"/>
     <circle cx="5.8" cy="16.6" r="2" fill="currentColor" opacity="0.82"/>
     <circle cx="18.2" cy="16.6" r="2" fill="currentColor" opacity="0.82"/>
-    <circle cx="12" cy="12.6" r="1.9" fill="var(--accent)"/>
+    <circle cx="12" cy="12.6" r="2" fill="var(--data)"/>
   </svg>`;
 }
 

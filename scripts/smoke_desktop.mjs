@@ -21,6 +21,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import {
+  assertNotC,
+  buildIsolatedChildEnvFromDirs,
+  captureCDriveSnapshot,
+  diffCDriveSnapshots,
+} from '../src/cdrive_guard.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -62,12 +68,7 @@ const AUTO_QUIT_MS = Number(ARGS.values['--autoquit'] || 1200) || 1200;
 let DATA_ROOT = path.resolve(ARGS.values['--data-root'] || process.env.FUSION_DATA_ROOT || DEFAULT_DATA_ROOT);
 
 function assertD(target, label) {
-  const abs = path.resolve(String(target));
-  const m = /^([a-zA-Z]):[\\/]/.exec(abs);
-  if (m && m[1].toUpperCase() === 'C') {
-    throw new Error(`[guard] 拒绝在 C 盘写入（${label}）：${abs}`);
-  }
-  return abs;
+  return assertNotC(target, label);
 }
 
 function sleep(ms) {
@@ -333,24 +334,25 @@ async function main() {
   }
 
   const beforeC = NO_C_CHECK ? new Set() : snapshotC();
-  step(`C 盘快照：${beforeC.size} 个既有 AgentFusion 条目`);
+  const beforeSnap = NO_C_CHECK ? null : captureCDriveSnapshot();
+  step(`C 盘快照：${beforeC.size} 个既有 AgentFusion 条目（监控 ${beforeSnap ? beforeSnap.monitoredPaths.length : 0} 个脆弱目录）`);
 
-  const env = {
-    ...process.env,
-    FUSION_DATA_ROOT: DATA_ROOT,
-    FUSION_PORT: String(port),
-    FUSION_DIAG_FILE: diagFile,
-    FUSION_AUTOQUIT_MS: KEEP ? '0' : String(AUTO_QUIT_MS),
-    // 冒烟环境可能有同 userData 的既有实例，禁用单实例锁以保证本次一定真正启动
-    FUSION_SINGLE_INSTANCE: '0',
-    TEMP: path.join(DATA_ROOT, 'temp'),
-    TMP: path.join(DATA_ROOT, 'temp'),
-  };
-  // 会话环境里若残留 ELECTRON_RUN_AS_NODE=1，Electron 会退化成纯 Node 并静默退出。
-  if (env.ELECTRON_RUN_AS_NODE) {
+  const hadRunAsNode = Boolean(process.env.ELECTRON_RUN_AS_NODE);
+  if (hadRunAsNode) {
     console.warn('[smoke] ! 已忽略继承的 ELECTRON_RUN_AS_NODE（否则 Electron 会以 Node 模式运行）');
-    delete env.ELECTRON_RUN_AS_NODE;
   }
+  const env = buildIsolatedChildEnvFromDirs(
+    {},
+    DATA_ROOT,
+    {
+      FUSION_PORT: String(port),
+      FUSION_DIAG_FILE: diagFile,
+      FUSION_AUTOQUIT_MS: KEEP ? '0' : String(AUTO_QUIT_MS),
+      // 冒烟环境可能有同 userData 的既有实例，禁用单实例锁以保证本次一定真正启动
+      FUSION_SINGLE_INSTANCE: '0',
+    },
+    { isolateAppData: true, stripElectronRunAsNode: true },
+  );
   fs.mkdirSync(env.TEMP, { recursive: true });
 
   const outFd = fs.openSync(outLog, 'a');
@@ -498,11 +500,14 @@ async function main() {
   if (!NO_C_CHECK) {
     const afterC = snapshotC();
     const added = [...afterC].filter((p) => !beforeC.has(p));
-    if (added.length) {
-      fail(`C 盘新增 AgentFusion 条目 ${added.length} 个：`);
+    const afterSnap = captureCDriveSnapshot();
+    const diff = diffCDriveSnapshots(beforeSnap, afterSnap);
+    if (added.length || !diff.passed) {
+      fail(`C 盘检测到污染：新增目录/条目 ${added.length}，差异违规 ${diff.violations.length}（写入 ${diff.totalBytesWritten} bytes）`);
       for (const p of added) console.error(`        ${p}`);
+      for (const v of diff.violations) console.error(`        ${v}`);
     } else {
-      step(`C 盘无新增（检查了 ${cRoots().length} 个目录：${cRoots().join(', ')}）`);
+      step(`C 盘无新增与写入（0 bytes，检查了 ${cRoots().length} 个根目录 + ${diff.monitoredPathsCount} 个脆弱目录）`);
     }
   }
 

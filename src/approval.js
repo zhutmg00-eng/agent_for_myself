@@ -312,11 +312,19 @@ function computePatternKey(toolName, input) {
       argValue(input, "name") || argValue(input, "file_id") || argValue(input, "bot_id") || argValue(input, "topic");
     if (subject) return `${tool}:room:${clip(normalizeSpace(subject))}`;
   }
+  const mcpMatch = toolName.match(/^mcp__([^_](?:.*?[^_])?)__(.+)$/);
+  if (mcpMatch) {
+    return `mcp:${clip(mcpMatch[1].toLowerCase())}:${clip(mcpMatch[2].toLowerCase())}`;
+  }
+  const pluginMatch = toolName.match(/^plugin__([^_](?:.*?[^_])?)__(.+)$/);
+  if (pluginMatch) {
+    return `plugin:${clip(pluginMatch[1].toLowerCase())}:${clip(pluginMatch[2].toLowerCase())}`;
+  }
   return `${tool}:arg:${clip(normalizeSpace(stableInput(input)))}`;
 }
 
 /* -------------------------------------------------------------------- 分类器 */
-function classify(toolName, input) {
+function classify(toolName, input, toolMeta = null) {
   if (ROOM_PRIVILEGED_TOOL_RE.test(toolName)) {
     // 群内授权变更由「群主身份」在工具内部把关（room.isOwner），不是磁盘危险操作；
     // smart 放行，否则群主每轮分派/授权都会挂起等人工。
@@ -371,12 +379,32 @@ function classify(toolName, input) {
       why: isInsideWorkspace(target) ? "工作区内写文件" : "写工作区外的路径",
     };
   }
+  if (/^mcp__/.test(toolName)) {
+    const ro = Boolean(toolMeta?.readOnly || toolMeta?.annotations?.readOnlyHint);
+    return {
+      kind: "mcp",
+      readOnly: ro,
+      passive: false,
+      smartAllow: ro,
+      why: ro ? "MCP 只读外部工具" : "MCP 外部工具调用",
+    };
+  }
+  if (/^plugin__/.test(toolName)) {
+    const ro = Boolean(toolMeta?.readOnly || toolMeta?.annotations?.readOnlyHint);
+    return {
+      kind: "plugin",
+      readOnly: ro,
+      passive: false,
+      smartAllow: ro,
+      why: ro ? "插件只读工具" : "插件扩展工具调用",
+    };
+  }
   return { kind: "unknown", readOnly: false, passive: false, why: "未知工具" };
 }
 
 /** 模式 → 决策：yolo 仍受地板约束；ask 只放行被动只读；smart 额外放行只读/构建测试/工作区内写入。 */
-function decideByMode(mode, toolName, input) {
-  const cls = classify(toolName, input);
+function decideByMode(mode, toolName, input, toolMeta = null) {
+  const cls = classify(toolName, input, toolMeta);
   if (mode === "yolo") return { decision: "allow", reason: `yolo 模式：${toolName} 直接放行（地板仍然生效）` };
   if (mode === "ask") {
     return cls.passive
@@ -689,7 +717,7 @@ export function createApproval({ store, now = () => Date.now(), log: loggerOverr
     }
 
     // 4) 模式判定。
-    const decided = decideByMode(mode, toolName, args);
+    const decided = decideByMode(mode, toolName, args, context.toolMeta || null);
     return { decision: decided.decision, reason: decided.reason, patternKey };
   }
 

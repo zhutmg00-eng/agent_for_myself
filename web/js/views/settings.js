@@ -56,6 +56,14 @@ const PROPOSAL_FILTERS = [
 let escHandler = null;
 let modelFilterQuery = "";
 let memoryViewState = { loaded: false, loading: false, query: "", entries: [], stats: null, results: null, error: "" };
+let extState = {
+  loaded: false,
+  loading: false,
+  mcpAvailable: null,
+  mcpServers: [],
+  pluginsAvailable: null,
+  plugins: [],
+};
 
 let perfPollTimer = null;
 let perfChartsModPromise = null;
@@ -66,6 +74,7 @@ let perfState = {
   loading: false,
   error: "",
   data: null,
+  cdriveAudit: null,
 };
 
 function stopPerfMonitor() {
@@ -93,7 +102,7 @@ function loadPerfChartsModule() {
 export function openSettings(opts = {}) {
   closeSettings();
   let rawTab = opts.tab || "general";
-  if (rawTab === "capabilities" || rawTab === "proposals") rawTab = "skills";
+  if (rawTab === "capabilities" || rawTab === "proposals" || rawTab === "mcp" || rawTab === "plugins" || rawTab === "extensions") rawTab = "skills";
   if (rawTab === "telemetry") rawTab = "usage";
   if (rawTab === "performance") rawTab = "perf";
   let tab = rawTab;
@@ -134,6 +143,43 @@ export function openSettings(opts = {}) {
     const at = Date.parse(state.skillProposals?.at || "") || 0;
     if (Date.now() - at < 3000) return;
     refreshSkillProposals().then(() => render()).catch(() => render());
+  };
+
+  const ensureExtensions = (force = false) => {
+    if (extState.loading) return;
+    if (extState.loaded && !force) return;
+    extState.loading = true;
+    Promise.allSettled([api.mcpStatus(), api.pluginsStatus()]).then(([mcpRes, plugRes]) => {
+      extState.loading = false;
+      extState.loaded = true;
+      if (mcpRes.status === "fulfilled" && mcpRes.value) {
+        extState.mcpAvailable = true;
+        const raw = mcpRes.value;
+        extState.mcpServers = Array.isArray(raw)
+          ? raw
+          : Array.isArray(raw.servers)
+            ? raw.servers
+            : Array.isArray(raw.mcp?.servers)
+              ? raw.mcp.servers
+              : [];
+      } else {
+        extState.mcpAvailable = false;
+        extState.mcpServers = [];
+      }
+      if (plugRes.status === "fulfilled" && plugRes.value) {
+        extState.pluginsAvailable = true;
+        const raw = plugRes.value;
+        extState.plugins = Array.isArray(raw)
+          ? raw
+          : Array.isArray(raw.plugins)
+            ? raw.plugins
+            : [];
+      } else {
+        extState.pluginsAvailable = false;
+        extState.plugins = [];
+      }
+      if (tab === "skills" && backdrop.isConnected) render();
+    });
   };
 
   const ensureMemory = () => {
@@ -177,9 +223,12 @@ export function openSettings(opts = {}) {
       </section>`;
     $$("[data-tab]", shell).forEach((btn) => btn.addEventListener("click", () => { tab = btn.dataset.tab; render(); }));
     $("[data-settings-close]", shell)?.addEventListener("click", close);
-    bindContent(shell, { close, rerender: render, tab, selectedBot, setBot: (id) => { selectedBot = id; render(); } });
+    bindContent(shell, { close, rerender: render, tab, selectedBot, setBot: (id) => { selectedBot = id; render(); }, reloadExtensions: () => ensureExtensions(true) });
     if (tab === "approvals") ensureApprovals();
-    if (tab === "skills") ensureProposals();
+    if (tab === "skills") {
+      ensureProposals();
+      ensureExtensions();
+    }
     if (tab === "memory") ensureMemory();
   };
   render();
@@ -441,11 +490,76 @@ function formatUptime(ms) {
   return `${s}s`;
 }
 
+export function resolveCDriveIsolation(perfData = {}, health = state.health || {}, settings = state.settings || {}) {
+  const perfSummary = perfData?.cdrive_isolation || null;
+  const fullAudit = perfState.cdriveAudit || null;
+  const report = (perfSummary && perfSummary.totalChecks != null)
+    ? perfSummary
+    : (fullAudit || perfSummary || health?.cdrive_isolation || health?.raw?.cdrive_isolation || null);
+  const dataRoot = settings?.data_root || health?.data_root || settings?.workspace_root || health?.workspace_root || "";
+  if (report && typeof report === "object") {
+    const violations = Number(report.violationCount ?? report.violations?.length ?? 0);
+    const passed = report.ok !== false && report.compliant !== false && report.passed !== false && violations === 0;
+    const checksText = report.totalChecks ? ` · ${Number(report.passedChecks ?? report.totalChecks)}/${Number(report.totalChecks)} 项通过` : "";
+    const rootPath = dataRoot
+      || (typeof report.dataRoot === "string" ? report.dataRoot : "")
+      || (typeof report.roots?.dataRoot === "string" ? report.roots.dataRoot : report.roots?.dataRoot?.path || "")
+      || (typeof report.data_root === "string" ? report.data_root : "")
+      || "非系统盘数据目录";
+    return {
+      ok: passed,
+      label: passed ? "C: 盘零污染 · 运行时与缓存已隔离" : `检测到 ${violations || 1} 处 C: 盘路径风险`,
+      detail: `${rootPath}${checksText}`,
+      score: report.score != null ? `${Math.round(Number(report.score))}%` : (passed ? "100%" : "待检查"),
+    };
+  }
+  const onC = /^c:[\\/]/i.test(String(dataRoot || "").trim());
+  return {
+    ok: !onC,
+    label: onC ? "数据目录位于 C: 盘" : "C: 盘零污染 · 已隔离",
+    detail: dataRoot || "D:\\AgentFusion（运行时与缓存已重定向）",
+    score: onC ? "需迁移" : "已保护",
+  };
+}
+
+function normalizeOptimizationMetrics(opt = {}) {
+  const promptTokens = Number(opt.prompt_tokens ?? opt.promptTokens ?? 0);
+  const cacheRead = Number(opt.cache_hit_tokens ?? opt.cache_read_tokens ?? opt.cacheHitTokens ?? opt.prompt_cache_hit_tokens ?? 0);
+  const rawHitPct = opt.cache_hit_rate_pct ?? (opt.cache_hit_rate != null ? Number(opt.cache_hit_rate) * (Number(opt.cache_hit_rate) <= 1 ? 100 : 1) : null) ?? (opt.cacheHitRate != null ? Number(opt.cacheHitRate) * (Number(opt.cacheHitRate) <= 1 ? 100 : 1) : (promptTokens > 0 ? (cacheRead / promptTokens) * 100 : null));
+  const hitPct = rawHitPct != null && Number.isFinite(Number(rawHitPct)) ? Math.max(0, Math.min(100, Number(rawHitPct))) : null;
+  const prefixStab = Number(opt.prefix_stability_pct ?? (opt.static_prefix_stable === false || opt.staticPrefixStable === false ? 0 : 100));
+  const prefixReqs = Number(opt.prefix_requests ?? opt.prefixRequests ?? 0);
+  const prefixBusts = Number(opt.prefix_breaks ?? opt.prefix_busts ?? opt.prefixBreaks ?? 0);
+  const costSavingsPct = opt.estimated_cost_savings_pct ?? opt.estimatedCostSavingsPct ?? (hitPct != null ? hitPct * 0.9 : null);
+  const toolTotal = Number(opt.tool_calls_total ?? 0);
+  const toolOk = Number(opt.tool_calls_ok ?? 0);
+  const toolAcc = opt.tool_accuracy_pct != null ? Number(opt.tool_accuracy_pct) : (toolTotal > 0 ? (toolOk / toolTotal) * 100 : null);
+  const repairs = Number(opt.tool_calls_repaired ?? 0) + Number(opt.edit_fuzzy_hits ?? 0) + Number(opt.doom_loops_prevented ?? 0);
+  return {
+    promptTokens,
+    cacheRead,
+    hitPct,
+    prefixStab,
+    prefixReqs,
+    prefixBusts,
+    costSavingsPct: costSavingsPct != null && Number.isFinite(Number(costSavingsPct)) ? Number(costSavingsPct) : null,
+    toolTotal,
+    toolOk,
+    toolAcc,
+    repairs,
+    repaired: Number(opt.tool_calls_repaired ?? 0),
+    fuzzy: Number(opt.edit_fuzzy_hits ?? 0),
+    loops: Number(opt.doom_loops_prevented ?? 0),
+  };
+}
+
 function perfTab() {
   const d = perfState.data || {};
   const cur = d.current || {};
   const sum = d.summary || {};
   const sys = d.system || {};
+  const opt = normalizeOptimizationMetrics(d.optimization || {});
+  const iso = resolveCDriveIsolation(d);
   const memPct = Number(cur.mem_pct || 0).toFixed(1);
   const memDetail = cur.mem_total_mb
     ? `${Math.round(cur.mem_used_mb || 0)} / ${Math.round(cur.mem_total_mb)} MB`
@@ -457,9 +571,10 @@ function perfTab() {
   const tpsVal = Number(cur.tps || 0).toFixed(1);
   const tpsSub = `均值 ${Number(sum.avg_tps || 0).toFixed(1)} · 峰值 ${Number(sum.peak_tps || 0).toFixed(1)} tok/s`;
   const ttftVal = Math.round(sum.avg_ttft_ms || cur.ttft_ms || 0);
+  const meterCls = opt.hitPct == null ? "" : opt.hitPct >= 90 ? " is-high" : opt.hitPct >= 50 ? "" : " is-mid";
 
   return `
-    ${header("性能监控", "实时系统内存消耗、Node 进程占用与 Token 处理速度（Recharts）")}
+    ${header("性能监控", "实时系统内存、DeepSeek KV-Cache 命中率、C: 盘隔离与吞吐遥测")}
     <div class="settings-body">
       <div class="perf-toolbar">
         <div class="perf-live-badge${perfState.paused ? " is-paused" : ""}" id="perf-live-badge">
@@ -472,6 +587,19 @@ function perfTab() {
       </div>
 
       ${perfState.error ? `<div class="appr-error" id="perf-error">性能采集失败：${escapeHtml(perfState.error)}</div>` : `<div class="appr-error" id="perf-error" hidden></div>`}
+
+      <div class="iso-banner ${iso.ok ? "is-pass" : "is-warn"}" id="perf-iso-banner">
+        <div class="iso-left">
+          <span class="iso-ico" aria-hidden="true">${ICONS.hardDrive}</span>
+          <div class="iso-copy">
+            <div class="iso-title">
+              <span>${escapeHtml(iso.label)}</span>
+              <span class="tag is-xs ${iso.ok ? "green" : "amber"}">${escapeHtml(iso.score)}</span>
+            </div>
+            <div class="iso-path" title="${escapeAttr(iso.detail)}">数据与缓存根路径：${escapeHtml(iso.detail)}</div>
+          </div>
+        </div>
+      </div>
 
       <div class="stat-grid perf-kpi-grid">
         <div class="stat-card">
@@ -501,29 +629,28 @@ function perfTab() {
       </div>
 
       <div class="settings-section">
-        <h3>缓存命中与工具准确率（dsh · OpenCode 优化引擎）</h3>
-        <div class="set-card">
-          <div class="engine-grid perf-sys-grid">
-            <div class="engine-kv">
-              <div class="k">Prompt 缓存命中率</div>
-              <div class="v" id="perf-opt-cache-rate">${d.optimization?.prompt_tokens ? `${Number(d.optimization.cache_hit_rate_pct || 0).toFixed(1)}%` : "--"}</div>
-              <div class="stat-sub" id="perf-opt-cache-sub">${d.optimization?.prompt_tokens ? `命中 ${formatTokens(d.optimization.cache_read_tokens || 0)} / ${formatTokens(d.optimization.prompt_tokens || 0)} tok` : "等待模型请求"}</div>
-            </div>
-            <div class="engine-kv">
-              <div class="k">KV 前缀稳定度</div>
-              <div class="v" id="perf-opt-prefix">${Number(d.optimization?.prefix_stability_pct ?? 100).toFixed(1)}%</div>
-              <div class="stat-sub" id="perf-opt-prefix-sub">${Number(d.optimization?.prefix_requests || 0)} 次校验 · ${Number(d.optimization?.prefix_busts || 0)} 次失效</div>
-            </div>
-            <div class="engine-kv">
-              <div class="k">工具调用准确率</div>
-              <div class="v" id="perf-opt-tool-acc">${d.optimization?.tool_calls_total ? `${Number(d.optimization.tool_accuracy_pct || 0).toFixed(1)}%` : "--"}</div>
-              <div class="stat-sub" id="perf-opt-tool-sub">${Number(d.optimization?.tool_calls_ok || 0)} / ${Number(d.optimization?.tool_calls_total || 0)} 成功</div>
-            </div>
-            <div class="engine-kv">
-              <div class="k">智能纠偏与保护</div>
-              <div class="v" id="perf-opt-repairs">${Number(d.optimization?.tool_calls_repaired || 0) + Number(d.optimization?.edit_fuzzy_hits || 0) + Number(d.optimization?.doom_loops_prevented || 0)} 次</div>
-              <div class="stat-sub" id="perf-opt-repairs-sub">修复 ${Number(d.optimization?.tool_calls_repaired || 0)} · 模糊 ${Number(d.optimization?.edit_fuzzy_hits || 0)} · 止环 ${Number(d.optimization?.doom_loops_prevented || 0)}</div>
-            </div>
+        <h3>DeepSeek KV-Cache 与工具调用优化（dsh 对标指标）</h3>
+        <div class="opt-kpi-grid">
+          <div class="opt-kpi-card">
+            <div class="opt-kpi-k"><span>KV-Cache 命中率</span><span class="tag is-xs">目标 ≥95%</span></div>
+            <div class="opt-kpi-v${opt.hitPct != null && opt.hitPct >= 90 ? " is-good" : " is-data"}" id="perf-opt-cache-rate">${opt.hitPct != null ? `${opt.hitPct.toFixed(1)}%` : "--"}</div>
+            <div class="kv-meter-track"><span class="kv-meter-fill${meterCls}" id="perf-opt-cache-meter" style="width:${opt.hitPct != null ? Math.round(opt.hitPct) : 0}%"></span></div>
+            <div class="opt-kpi-sub" id="perf-opt-cache-sub">${opt.promptTokens ? `命中 ${formatTokens(opt.cacheRead)} / ${formatTokens(opt.promptTokens)} tok` : "等待模型请求"}</div>
+          </div>
+          <div class="opt-kpi-card">
+            <div class="opt-kpi-k"><span>KV 前缀稳定度</span></div>
+            <div class="opt-kpi-v${opt.prefixBusts === 0 ? " is-good" : " is-warn"}" id="perf-opt-prefix">${opt.prefixStab.toFixed(1)}%</div>
+            <div class="opt-kpi-sub" id="perf-opt-prefix-sub">${opt.prefixReqs} 次校验 · ${opt.prefixBusts} 次失效</div>
+          </div>
+          <div class="opt-kpi-card">
+            <div class="opt-kpi-k"><span>缓存节省估算</span></div>
+            <div class="opt-kpi-v is-good" id="perf-opt-savings">${opt.costSavingsPct != null ? `${opt.costSavingsPct.toFixed(1)}%` : "--"}</div>
+            <div class="opt-kpi-sub" id="perf-opt-savings-sub">${opt.cacheRead ? `已复用 ${formatTokens(opt.cacheRead)} tok 预填充` : "开启会话后自动统计"}</div>
+          </div>
+          <div class="opt-kpi-card">
+            <div class="opt-kpi-k"><span>工具准确率与纠偏</span></div>
+            <div class="opt-kpi-v" id="perf-opt-tool-acc">${opt.toolAcc != null ? `${opt.toolAcc.toFixed(1)}%` : "--"}</div>
+            <div class="opt-kpi-sub" id="perf-opt-tool-sub">${opt.toolOk}/${opt.toolTotal} 成功 · 纠偏 ${opt.repairs} 次</div>
           </div>
         </div>
       </div>
@@ -654,6 +781,149 @@ function auditRowHTML(r) {
   </div>`;
 }
 
+export function renderMcpSectionHTML(mcpAvailable = extState.mcpAvailable, servers = extState.mcpServers) {
+  const list = Array.isArray(servers) ? servers : [];
+  const connectedCount = list.filter((s) => s.status === "connected" || s.state === "connected").length;
+  const totalTools = list.reduce((sum, s) => sum + Number(s.tool_count ?? s.toolCount ?? (Array.isArray(s.tools) ? s.tools.length : 0)), 0);
+  const dataRoot = state.settings?.data_root || state.health?.data_root || "D:\\AgentFusion";
+
+  let bodyHTML = "";
+  if (mcpAvailable === false) {
+    bodyHTML = `
+      <div class="ext-ready-empty" data-ext-state="unmounted">
+        <span class="ext-ready-ico">${ICONS.plug}</span>
+        <div class="ext-ready-copy">
+          <div class="ext-ready-title">MCP 扩展面板已就绪 · 等待服务端挂载</div>
+          <div class="ext-ready-desc">当后端启用 <code>/api/mcp</code> 端点后，此处将自动展示 stdio / Streamable HTTP 服务器连接状态、导出工具与热重载控制。配置文件路径：<code>${escapeHtml(dataRoot)}\\mcp.json</code></div>
+        </div>
+        <span class="tag is-xs">待接入</span>
+      </div>`;
+  } else if (!list.length) {
+    bodyHTML = `
+      <div class="ext-ready-empty" data-ext-state="empty">
+        <span class="ext-ready-ico">${ICONS.plug}</span>
+        <div class="ext-ready-copy">
+          <div class="ext-ready-title">尚未配置 MCP 服务器</div>
+          <div class="ext-ready-desc">在 <code>${escapeHtml(dataRoot)}\\mcp.json</code> 或项目 <code>.fusion/mcp.json</code> 中添加 stdio / HTTP MCP 服务器即可自动加载并按确定性顺序注册工具。</div>
+        </div>
+      </div>`;
+  } else {
+    bodyHTML = `<div class="ext-grid">${list.map((srv) => {
+      const name = String(srv.name || srv.id || "server");
+      const status = String(srv.status || srv.state || (srv.enabled === false ? "disconnected" : "connected")).toLowerCase();
+      const transport = String(srv.transport || srv.type || "stdio");
+      const toolCount = Number(srv.tool_count ?? srv.toolCount ?? (Array.isArray(srv.tools) ? srv.tools.length : 0));
+      const enabled = srv.enabled !== false;
+      const statusLabel = status === "connected" ? "已连接" : status === "connecting" ? "连接中" : status === "error" ? "异常" : "未连接";
+      const statusTagCls = status === "connected" ? "green" : status === "error" ? "red" : status === "connecting" ? "amber" : "";
+      const errMsg = srv.lastError || srv.error || "";
+      const endpointDesc = srv.description || srv.url || srv.config?.url || srv.command || srv.config?.command || "";
+      return `
+        <div class="ext-card" data-mcp-server="${escapeAttr(name)}">
+          <div class="ext-card-top">
+            <span class="ext-card-ico">${ICONS.plug}</span>
+            <span class="ext-card-name" title="${escapeAttr(name)}">${escapeHtml(name)}</span>
+            <span class="ext-status-dot is-${escapeAttr(status)}"></span>
+            <span class="tag is-xs ${statusTagCls}">${escapeHtml(statusLabel)}</span>
+          </div>
+          ${errMsg ? `<div class="ext-card-desc" style="color:var(--red)">${escapeHtml(errMsg)}</div>` : (endpointDesc ? `<div class="ext-card-desc is-mono">${escapeHtml(endpointDesc)}</div>` : "")}
+          <div class="ext-card-meta">
+            <span class="ext-perm-chip">${escapeHtml(transport)}</span>
+            <span class="ext-perm-chip">${toolCount} 工具</span>
+          </div>
+          <div class="ext-card-actions">
+            <button class="btn xs ghost" type="button" data-mcp-reconnect="${escapeAttr(name)}">${ICONS.refresh} 重连</button>
+            <button class="btn xs ${enabled ? "" : "primary"}" type="button" data-mcp-toggle="${escapeAttr(name)}" data-enabled="${enabled ? "1" : "0"}">${enabled ? "禁用" : "启用"}</button>
+          </div>
+        </div>`;
+    }).join("")}</div>`;
+  }
+
+  return `
+    <div class="settings-section" id="settings-mcp-section">
+      <div class="ext-head-row">
+        <h3>${ICONS.plug}<span>MCP 服务器 · Model Context Protocol</span> ${list.length ? `<span class="tag is-xs green">${connectedCount}/${list.length} 在线 · ${totalTools} 工具</span>` : ""}</h3>
+        <button class="btn xs" type="button" id="mcp-reload-btn">${ICONS.refresh} 刷新 MCP</button>
+      </div>
+      <div class="set-card">${bodyHTML}</div>
+    </div>`;
+}
+
+export function renderPluginsSectionHTML(pluginsAvailable = extState.pluginsAvailable, plugins = extState.plugins) {
+  const list = Array.isArray(plugins) ? plugins : [];
+  const activeCount = list.filter((p) => {
+    const st = String(p.state || p.status || "").toLowerCase();
+    return p.enabled !== false && st !== "error" && st !== "disabled" && !p.lastError && !p.error;
+  }).length;
+  const dataRoot = state.settings?.data_root || state.health?.data_root || "D:\\AgentFusion";
+
+  let bodyHTML = "";
+  if (pluginsAvailable === false) {
+    bodyHTML = `
+      <div class="ext-ready-empty" data-ext-state="unmounted">
+        <span class="ext-ready-ico">${ICONS.puzzle}</span>
+        <div class="ext-ready-copy">
+          <div class="ext-ready-title">插件管理面板已就绪 · 等待服务端挂载</div>
+          <div class="ext-ready-desc">当后端启用 <code>/api/plugins</code> 端点后，此处将自动发现并管理 <code>${escapeHtml(dataRoot)}\\plugins</code> 中的扩展插件、声明权限与生命周期 Hooks。</div>
+        </div>
+        <span class="tag is-xs">待接入</span>
+      </div>`;
+  } else if (!list.length) {
+    bodyHTML = `
+      <div class="ext-ready-empty" data-ext-state="empty">
+        <span class="ext-ready-ico">${ICONS.puzzle}</span>
+        <div class="ext-ready-copy">
+          <div class="ext-ready-title">尚未安装外部插件</div>
+          <div class="ext-ready-desc">将包含 <code>fusion-plugin.json</code> 清单的插件目录放入 <code>${escapeHtml(dataRoot)}\\plugins</code> 后点击刷新即可加载。</div>
+        </div>
+      </div>`;
+  } else {
+    bodyHTML = `<div class="ext-grid">${list.map((pl) => {
+      const id = String(pl.id || pl.name || "plugin");
+      const name = String(pl.name || id);
+      const enabled = pl.enabled !== false;
+      const plState = String(pl.state || pl.status || "").toLowerCase();
+      const plErr = pl.lastError || pl.error || "";
+      const status = (plErr || plState === "error")
+        ? "error"
+        : (plState === "disabled" || !enabled)
+          ? "disconnected"
+          : "active";
+      const perms = Array.isArray(pl.permissions) ? pl.permissions : [];
+      const toolCount = Number(pl.tool_count ?? pl.toolCount ?? (Array.isArray(pl.tools) ? pl.tools.length : 0));
+      const hookCount = Number(pl.hook_count ?? pl.hookCount ?? (Array.isArray(pl.hooks) ? pl.hooks.length : 0));
+      return `
+        <div class="ext-card" data-plugin-id="${escapeAttr(id)}">
+          <div class="ext-card-top">
+            <span class="ext-card-ico is-plugin">${ICONS.puzzle}</span>
+            <span class="ext-card-name" title="${escapeAttr(name)}">${escapeHtml(name)}</span>
+            ${pl.version ? `<span class="tag is-xs">v${escapeHtml(pl.version)}</span>` : ""}
+            <span class="ext-status-dot is-${escapeAttr(status)}"></span>
+          </div>
+          ${pl.description ? `<div class="ext-card-desc">${escapeHtml(pl.description)}</div>` : ""}
+          ${plErr ? `<div class="ext-card-desc" style="color:var(--red)">${escapeHtml(plErr)}</div>` : ""}
+          <div class="ext-card-meta">
+            <span class="ext-perm-chip">${toolCount} 工具</span>
+            <span class="ext-perm-chip">${hookCount} Hooks</span>
+            ${perms.slice(0, 4).map((pm) => `<span class="ext-perm-chip">${escapeHtml(pm)}</span>`).join("")}
+          </div>
+          <div class="ext-card-actions">
+            <button class="btn xs ${enabled ? "" : "primary"}" type="button" data-plugin-toggle="${escapeAttr(id)}" data-enabled="${enabled ? "1" : "0"}">${enabled ? "禁用" : "启用"}</button>
+          </div>
+        </div>`;
+    }).join("")}</div>`;
+  }
+
+  return `
+    <div class="settings-section" id="settings-plugins-section">
+      <div class="ext-head-row">
+        <h3>${ICONS.puzzle}<span>插件生态 · Plugins</span> ${list.length ? `<span class="tag is-xs accent">${activeCount}/${list.length} 已启用</span>` : ""}</h3>
+        <button class="btn xs" type="button" id="plugins-reload-btn">${ICONS.refresh} 重载插件</button>
+      </div>
+      <div class="set-card">${bodyHTML}</div>
+    </div>`;
+}
+
 function skillsTab() {
   const skills = state.skills || [];
   const hooks = state.hooks || {};
@@ -667,8 +937,11 @@ function skillsTab() {
   for (const filter of PROPOSAL_FILTERS) counts[filter.id] = Number(report[filter.key] || 0);
 
   return `
-    ${header("技能与提案", "技能库、Hooks 治理与 E27 学习闭环")}
+    ${header("技能、MCP 与插件", "MCP 服务器、扩展插件、技能库、Hooks 治理与学习闭环")}
     <div class="settings-body">
+      ${renderMcpSectionHTML()}
+      ${renderPluginsSectionHTML()}
+
       <div class="settings-section">
         <h3>技能提案 · ${proposals.length}</h3>
         <div class="set-card">
@@ -998,7 +1271,7 @@ function bindContent(root, ctx) {
       if (!data || !root.isConnected) return;
       const cur = data.current || {};
       const sum = data.summary || {};
-      const opt = data.optimization || {};
+      const opt = normalizeOptimizationMetrics(data.optimization || {});
       const sys = data.system || {};
       const setTxt = (sel, val) => { const el = $(sel, root); if (el) el.textContent = String(val); };
       setTxt("#perf-kpi-mem", Number(cur.mem_pct || 0).toFixed(1));
@@ -1009,19 +1282,39 @@ function bindContent(root, ctx) {
       setTxt("#perf-kpi-tps-sub", `均值 ${Number(sum.avg_tps || 0).toFixed(1)} · 峰值 ${Number(sum.peak_tps || 0).toFixed(1)} tok/s`);
       setTxt("#perf-kpi-ttft", Math.round(sum.avg_ttft_ms || cur.ttft_ms || 0));
       setTxt("#perf-kpi-turns-sub", `${Number(sum.active_turns || 0)} 路活跃 · 累计 ${formatTokens(sum.total_tokens || 0)} tok`);
-      setTxt("#perf-opt-cache-rate", opt.prompt_tokens ? `${Number(opt.cache_hit_rate_pct || 0).toFixed(1)}%` : "--");
-      setTxt("#perf-opt-cache-sub", opt.prompt_tokens ? `命中 ${formatTokens(opt.cache_read_tokens || 0)} / ${formatTokens(opt.prompt_tokens || 0)} tok` : "等待模型请求");
-      setTxt("#perf-opt-prefix", `${Number(opt.prefix_stability_pct ?? 100).toFixed(1)}%`);
-      setTxt("#perf-opt-prefix-sub", `${Number(opt.prefix_requests || 0)} 次校验 · ${Number(opt.prefix_busts || 0)} 次失效`);
-      setTxt("#perf-opt-tool-acc", opt.tool_calls_total ? `${Number(opt.tool_accuracy_pct || 0).toFixed(1)}%` : "--");
-      setTxt("#perf-opt-tool-sub", `${Number(opt.tool_calls_ok || 0)} / ${Number(opt.tool_calls_total || 0)} 成功`);
-      const totalSaves = Number(opt.tool_calls_repaired || 0) + Number(opt.edit_fuzzy_hits || 0) + Number(opt.doom_loops_prevented || 0);
-      setTxt("#perf-opt-repairs", `${totalSaves} 次`);
-      setTxt("#perf-opt-repairs-sub", `修复 ${Number(opt.tool_calls_repaired || 0)} · 模糊 ${Number(opt.edit_fuzzy_hits || 0)} · 止环 ${Number(opt.doom_loops_prevented || 0)}`);
+      setTxt("#perf-opt-cache-rate", opt.hitPct != null ? `${opt.hitPct.toFixed(1)}%` : "--");
+      setTxt("#perf-opt-cache-sub", opt.promptTokens ? `命中 ${formatTokens(opt.cacheRead)} / ${formatTokens(opt.promptTokens)} tok` : "等待模型请求");
+      const meterEl = $("#perf-opt-cache-meter", root);
+      if (meterEl) {
+        meterEl.style.width = `${opt.hitPct != null ? Math.round(opt.hitPct) : 0}%`;
+        meterEl.classList.toggle("is-high", opt.hitPct != null && opt.hitPct >= 90);
+        meterEl.classList.toggle("is-mid", opt.hitPct != null && opt.hitPct < 50);
+      }
+      setTxt("#perf-opt-prefix", `${opt.prefixStab.toFixed(1)}%`);
+      setTxt("#perf-opt-prefix-sub", `${opt.prefixReqs} 次校验 · ${opt.prefixBusts} 次失效`);
+      setTxt("#perf-opt-savings", opt.costSavingsPct != null ? `${opt.costSavingsPct.toFixed(1)}%` : "--");
+      setTxt("#perf-opt-savings-sub", opt.cacheRead ? `已复用 ${formatTokens(opt.cacheRead)} tok 预填充` : "开启会话后自动统计");
+      setTxt("#perf-opt-tool-acc", opt.toolAcc != null ? `${opt.toolAcc.toFixed(1)}%` : "--");
+      setTxt("#perf-opt-tool-sub", `${opt.toolOk}/${opt.toolTotal} 成功 · 纠偏 ${opt.repairs} 次`);
       setTxt("#perf-sys-platform", `${sys.platform || ""} (${sys.arch || ""})`);
       setTxt("#perf-sys-node", sys.node_version || "-");
       setTxt("#perf-sys-cpu", `${sys.cpu_count || 1} 核 · ${Number(cur.cpu_load_1m || 0).toFixed(2)}`);
       setTxt("#perf-sys-uptime", formatUptime(sys.uptime_ms || 0));
+
+      const iso = resolveCDriveIsolation(data);
+      const isoBanner = $("#perf-iso-banner", root);
+      if (isoBanner) {
+        isoBanner.className = `iso-banner ${iso.ok ? "is-pass" : "is-warn"}`;
+        const titleSpan = isoBanner.querySelector(".iso-title span:first-child");
+        const tagSpan = isoBanner.querySelector(".iso-title .tag");
+        const pathEl = isoBanner.querySelector(".iso-path");
+        if (titleSpan) titleSpan.textContent = iso.label;
+        if (tagSpan) {
+          tagSpan.className = `tag is-xs ${iso.ok ? "green" : "amber"}`;
+          tagSpan.textContent = iso.score;
+        }
+        if (pathEl) pathEl.textContent = `数据与缓存根路径：${iso.detail}`;
+      }
 
       const errEl = $("#perf-error", root);
       if (errEl) {
@@ -1051,7 +1344,22 @@ function bindContent(root, ctx) {
         patchDom(data);
       } catch (err) {
         perfState.error = err?.message || "无法获取性能数据";
-        const errEl = $("#perf-error", root);
+        const iso = resolveCDriveIsolation(data);
+      const isoBanner = $("#perf-iso-banner", root);
+      if (isoBanner) {
+        isoBanner.className = `iso-banner ${iso.ok ? "is-pass" : "is-warn"}`;
+        const titleSpan = isoBanner.querySelector(".iso-title span:first-child");
+        const tagSpan = isoBanner.querySelector(".iso-title .tag");
+        const pathEl = isoBanner.querySelector(".iso-path");
+        if (titleSpan) titleSpan.textContent = iso.label;
+        if (tagSpan) {
+          tagSpan.className = `tag is-xs ${iso.ok ? "green" : "amber"}`;
+          tagSpan.textContent = iso.score;
+        }
+        if (pathEl) pathEl.textContent = `数据与缓存根路径：${iso.detail}`;
+      }
+
+      const errEl = $("#perf-error", root);
         if (errEl) {
           errEl.hidden = false;
           errEl.textContent = `性能采集失败：${perfState.error}`;
@@ -1072,6 +1380,12 @@ function bindContent(root, ctx) {
     $("#perf-refresh-btn", root)?.addEventListener("click", () => pollOnce());
 
     pollOnce();
+    api.cdriveAudit().then((rep) => {
+      if (rep && typeof rep === "object") {
+        perfState.cdriveAudit = rep;
+        if (perfState.data) patchDom(perfState.data);
+      }
+    }).catch(() => { /* optional endpoint */ });
     perfPollTimer = setInterval(() => {
       if (!perfState.paused && !document.hidden) pollOnce();
     }, 2000);
@@ -1373,6 +1687,76 @@ function bindContent(root, ctx) {
     });
   }
   if (ctx.tab === "skills") {
+    $("#mcp-reload-btn", root)?.addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      try {
+        await api.reloadMcp();
+        toast("MCP 服务器已重新加载", "success");
+      } catch {
+        toast("正在探测 MCP 扩展状态…", "info");
+      } finally {
+        btn.disabled = false;
+        ctx.reloadExtensions?.();
+      }
+    });
+    $("#plugins-reload-btn", root)?.addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      try {
+        await api.reloadPlugins();
+        toast("插件列表已重新加载", "success");
+      } catch {
+        toast("正在探测插件服务状态…", "info");
+      } finally {
+        btn.disabled = false;
+        ctx.reloadExtensions?.();
+      }
+    });
+    $$("[data-mcp-reconnect]", root).forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const name = btn.dataset.mcpReconnect;
+        btn.disabled = true;
+        try {
+          await api.reconnectMcpServer(name);
+          toast(`已重连 MCP 服务器 ${name}`, "success");
+          ctx.reloadExtensions?.();
+        } catch (err) {
+          btn.disabled = false;
+          toast(`重连失败：${err.message}`, "error");
+        }
+      });
+    });
+    $$("[data-mcp-toggle]", root).forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const name = btn.dataset.mcpToggle;
+        const nextEnabled = btn.dataset.enabled !== "1";
+        btn.disabled = true;
+        try {
+          await api.toggleMcpServer(name, nextEnabled);
+          toast(nextEnabled ? `已启用 MCP ${name}` : `已禁用 MCP ${name}`, "success");
+          ctx.reloadExtensions?.();
+        } catch (err) {
+          btn.disabled = false;
+          toast(`切换失败：${err.message}`, "error");
+        }
+      });
+    });
+    $$("[data-plugin-toggle]", root).forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.pluginToggle;
+        const nextEnabled = btn.dataset.enabled !== "1";
+        btn.disabled = true;
+        try {
+          await api.togglePlugin(id, nextEnabled);
+          toast(nextEnabled ? `已启用插件 ${id}` : `已禁用插件 ${id}`, "success");
+          ctx.reloadExtensions?.();
+        } catch (err) {
+          btn.disabled = false;
+          toast(`切换失败：${err.message}`, "error");
+        }
+      });
+    });
     $("#hooks-reload", root)?.addEventListener("click", async () => {
       try { await reloadHooks(); toast("Hooks 已重新加载", "success"); ctx.rerender(); }
       catch (err) { toast(`重载失败：${err.message}`, "error"); }

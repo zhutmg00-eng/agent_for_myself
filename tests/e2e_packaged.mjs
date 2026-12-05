@@ -8,6 +8,7 @@ import { spawn, execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertNotC, buildIsolatedChildEnvFromDirs } from "../src/cdrive_guard.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -18,7 +19,7 @@ const val = (f, d) => {
   return i >= 0 ? args[i + 1] : d;
 };
 const PORT = Number(val("--port", 8811));
-const DATA_ROOT = val("--data-root", "D:\\能力测试\\temp\\pkgdata");
+const DATA_ROOT = assertNotC(val("--data-root", "D:\\能力测试\\temp\\pkgdata"), "e2e_packaged data-root");
 const BASE = `http://127.0.0.1:${PORT}`;
 
 function log(...a) {
@@ -31,8 +32,12 @@ if (!fs.existsSync(EXE)) {
 }
 fs.mkdirSync(DATA_ROOT, { recursive: true });
 
-const env = { ...process.env, FUSION_DATA_ROOT: DATA_ROOT, FUSION_SINGLE_INSTANCE: "0", FUSION_PORT: String(PORT) };
-delete env.ELECTRON_RUN_AS_NODE;
+const env = buildIsolatedChildEnvFromDirs(
+  {},
+  DATA_ROOT,
+  { FUSION_SINGLE_INSTANCE: "0", FUSION_PORT: String(PORT) },
+  { isolateAppData: true, stripElectronRunAsNode: true },
+);
 
 const child = spawn(EXE, ["--port", String(PORT)], { env, detached: false, stdio: ["ignore", "pipe", "pipe"] });
 const out = [];

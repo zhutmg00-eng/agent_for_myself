@@ -11,7 +11,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { DIRS, assertNotC } from "../config.js";
+import { DATA_ROOT, DIRS, assertNotC, buildIsolatedChildEnv } from "../config.js";
 import { createLogger } from "../log.js";
 
 const execFileAsync = promisify(execFile);
@@ -33,7 +33,20 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_OUTPUT_CHARS = 16_000;
 
 export function artifactsDir() {
-  const dir = assertNotC(path.join(DIRS.dataRoot, "automation", "artifacts"), "automation artifacts");
+  const dir = assertNotC(
+    DIRS.automationArtifacts || path.join(DATA_ROOT, "automation", "artifacts"),
+    "automation artifacts",
+  );
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+export function playwrightProfileDir(sessionName = "default") {
+  const base = assertNotC(
+    DIRS.playwrightProfiles || path.join(DATA_ROOT, "cache", "playwright-profiles"),
+    "playwright profiles",
+  );
+  const dir = assertNotC(path.join(base, sanitizeSessionName(sessionName)), "playwright session profile");
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -71,12 +84,28 @@ function clipText(text, max = MAX_OUTPUT_CHARS) {
   return `${s.slice(0, max)}\n…（输出已截断，共 ${s.length} 字符）`;
 }
 
-function defaultExec(binary, args, opts = {}) {
-  return execFileAsync(binary, args, {
+function buildBrowserExecOpts(opts = {}, sessionName = null) {
+  const tempCwd = assertNotC(DIRS.temp || DIRS.tmp || path.join(DATA_ROOT, "temp"), "browser cwd");
+  fs.mkdirSync(tempCwd, { recursive: true });
+  const extraEnv = {
+    PLAYWRIGHT_BROWSERS_PATH: assertNotC(
+      DIRS.playwright || path.join(DATA_ROOT, "cache", "playwright"),
+      "PLAYWRIGHT_BROWSERS_PATH",
+    ),
+    ...(sessionName ? { FUSION_PLAYWRIGHT_PROFILE_DIR: playwrightProfileDir(sessionName) } : {}),
+    ...(opts.env || {}),
+  };
+  return {
     timeout: opts.timeout || DEFAULT_TIMEOUT_MS,
     maxBuffer: 12 * 1024 * 1024,
     windowsHide: true,
-  });
+    cwd: opts.cwd ? assertNotC(opts.cwd, "browser cwd") : tempCwd,
+    env: buildIsolatedChildEnv(extraEnv, { isolateAppData: true }),
+  };
+}
+
+function defaultExec(binary, args, opts = {}) {
+  return execFileAsync(binary, args, buildBrowserExecOpts(opts));
 }
 
 function fail(message) {
@@ -102,7 +131,7 @@ export class BrowserManager {
   constructor(opts = {}) {
     this.binary = opts.binary || process.env.FUSION_PLAYWRIGHT_CLI || "playwright-cli";
     this.execImpl = typeof opts.execImpl === "function" ? opts.execImpl : defaultExec;
-    this.artifactsRoot = opts.artifactsRoot || null;
+    this.artifactsRoot = opts.artifactsRoot ? assertNotC(opts.artifactsRoot, "browser artifactsRoot") : null;
     this.emergencyStopped = false;
     this.sessions = new Map(); // sessionName -> { url, updatedAt, botId, roomId }
     this._detected = null;
@@ -110,8 +139,9 @@ export class BrowserManager {
 
   getArtifactsDir() {
     if (this.artifactsRoot) {
-      fs.mkdirSync(this.artifactsRoot, { recursive: true });
-      return this.artifactsRoot;
+      const safe = assertNotC(this.artifactsRoot, "browser artifactsRoot");
+      fs.mkdirSync(safe, { recursive: true });
+      return safe;
     }
     return artifactsDir();
   }
@@ -119,7 +149,7 @@ export class BrowserManager {
   async detect(force = false) {
     if (this._detected && !force) return { ...this._detected, activeSessions: this.sessions.size, emergencyStopped: this.emergencyStopped };
     try {
-      const { stdout } = await this.execImpl(this.binary, ["--version"], { timeout: 5000 });
+      const { stdout } = await this.execImpl(this.binary, ["--version"], buildBrowserExecOpts({ timeout: 5000 }));
       this._detected = {
         available: true,
         driver: "playwright-cli",
@@ -149,8 +179,9 @@ export class BrowserManager {
       fail("自动化急停开关已启用：所有 Browser Use 操作已被暂停，请在设置中恢复后再试。");
     }
     const fullArgs = [`-s=${sessionName}`, ...args];
+    const execOpts = buildBrowserExecOpts(opts, sessionName);
     try {
-      const { stdout, stderr } = await this.execImpl(this.binary, fullArgs, opts);
+      const { stdout, stderr } = await this.execImpl(this.binary, fullArgs, execOpts);
       return { stdout: String(stdout || ""), stderr: String(stderr || "") };
     } catch (err) {
       const detail = err?.stderr || err?.stdout || err?.message || String(err);
@@ -173,7 +204,7 @@ export class BrowserManager {
   async screenshot(sessionName, { fullPage = false } = {}) {
     const dir = this.getArtifactsDir();
     const filename = `browser_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.png`;
-    const filePath = path.join(dir, filename);
+    const filePath = assertNotC(path.join(dir, filename), "browser screenshot");
     const args = ["screenshot", `--filename=${filePath}`];
     if (fullPage) args.push("--full-page");
     const { stdout } = await this.runCli(sessionName, args);
@@ -235,7 +266,7 @@ export class BrowserManager {
 
   async close(sessionName) {
     try {
-      await this.execImpl(this.binary, [`-s=${sessionName}`, "close"], { timeout: 10_000 });
+      await this.execImpl(this.binary, [`-s=${sessionName}`, "close"], buildBrowserExecOpts({ timeout: 10_000 }, sessionName));
     } catch {
       /* ignore if already closed */
     }

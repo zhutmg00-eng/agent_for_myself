@@ -23,6 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { assertNotC, buildIsolatedChildEnvFromDirs } from '../src/cdrive_guard.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -50,12 +51,12 @@ const warn = (m) => console.warn(`[build][warn] ${m}`);
 /* --------------------------------------------------------------- 路径守卫 */
 
 function assertD(target, label) {
-  const abs = path.resolve(String(target));
-  const m = /^([a-zA-Z]):[\\/]/.exec(abs);
-  if (m && m[1].toUpperCase() === 'C') {
-    throw new Error(`[guard] 拒绝操作 C 盘路径（${label}）：${abs}`);
-  }
-  return abs;
+  return assertNotC(target, label);
+}
+
+function buildScriptEnv() {
+  const dataRoot = assertNotC(process.env.FUSION_DATA_ROOT || 'D:\\AgentFusion', 'build FUSION_DATA_ROOT');
+  return buildIsolatedChildEnvFromDirs({}, dataRoot, {}, { isolateAppData: true });
 }
 
 /** 目标必须位于 base 之内（含 base 本身）。 */
@@ -83,7 +84,7 @@ function listHolderProcesses(needle = 'AgentFusion') {
         '-Command',
         `Get-CimInstance Win32_Process | Where-Object { ($_.ExecutablePath -like '*${needle}*') -or ($_.Name -eq 'electron.exe') } | ForEach-Object { "    pid=$($_.ProcessId)  $($_.ExecutablePath)" }`,
       ],
-      { encoding: 'utf8', windowsHide: true, timeout: 25000 },
+      { encoding: 'utf8', windowsHide: true, timeout: 25000, env: buildScriptEnv() },
     );
     return String(res.stdout || '').trim();
   } catch {

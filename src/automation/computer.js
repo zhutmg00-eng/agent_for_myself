@@ -18,7 +18,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { DIRS, assertNotC } from "../config.js";
+import { DATA_ROOT, DIRS, assertNotC, buildIsolatedChildEnv } from "../config.js";
 import { createLogger } from "../log.js";
 
 const execFileAsync = promisify(execFile);
@@ -44,18 +44,29 @@ export const COMPUTER_READONLY_TOOLS = Object.freeze([
 
 const DEFAULT_TIMEOUT_MS = 20_000;
 
-function artifactsDir() {
-  const dir = assertNotC(path.join(DIRS.dataRoot, "automation", "artifacts"), "automation artifacts");
+export function artifactsDir() {
+  const dir = assertNotC(
+    DIRS.automationArtifacts || path.join(DATA_ROOT, "automation", "artifacts"),
+    "automation artifacts",
+  );
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
 
-function defaultExec(binary, args, opts = {}) {
-  return execFileAsync(binary, args, {
+function buildComputerExecOpts(opts = {}) {
+  const tempCwd = assertNotC(DIRS.temp || DIRS.tmp || path.join(DATA_ROOT, "temp"), "computer cwd");
+  fs.mkdirSync(tempCwd, { recursive: true });
+  return {
     timeout: opts.timeout || DEFAULT_TIMEOUT_MS,
     maxBuffer: 12 * 1024 * 1024,
     windowsHide: true,
-  });
+    cwd: opts.cwd ? assertNotC(opts.cwd, "computer cwd") : tempCwd,
+    env: buildIsolatedChildEnv(opts.env || {}, { isolateAppData: true }),
+  };
+}
+
+function defaultExec(binary, args, opts = {}) {
+  return execFileAsync(binary, args, buildComputerExecOpts(opts));
 }
 
 function fail(message) {
@@ -190,7 +201,7 @@ export class ComputerDriver {
     this.execImpl = typeof opts.execImpl === "function" ? opts.execImpl : defaultExec;
     this.fetchImpl = typeof opts.fetchImpl === "function" ? opts.fetchImpl : globalThis.fetch;
     this.remoteUrl = String(opts.remoteUrl ?? process.env.FUSION_COMPUTER_USE_URL ?? "").trim().replace(/\/+$/, "");
-    this.artifactsRoot = opts.artifactsRoot || null;
+    this.artifactsRoot = opts.artifactsRoot ? assertNotC(opts.artifactsRoot, "computer artifactsRoot") : null;
     this.env = opts.env || process.env;
     this.emergencyStopped = false;
     this._detected = null;
@@ -198,8 +209,9 @@ export class ComputerDriver {
 
   getArtifactsDir() {
     if (this.artifactsRoot) {
-      fs.mkdirSync(this.artifactsRoot, { recursive: true });
-      return this.artifactsRoot;
+      const safe = assertNotC(this.artifactsRoot, "computer artifactsRoot");
+      fs.mkdirSync(safe, { recursive: true });
+      return safe;
     }
     return artifactsDir();
   }
@@ -231,7 +243,11 @@ export class ComputerDriver {
     }
     if (this.platform === "win32") {
       try {
-        await this.execImpl("powershell", ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"], { timeout: 5000 });
+        await this.execImpl(
+          "powershell",
+          ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"],
+          buildComputerExecOpts({ timeout: 5000 }),
+        );
         this._detected = {
           available: true,
           platform: "win32",
@@ -298,12 +314,11 @@ export class ComputerDriver {
   }
 
   async _runPs(script) {
-    const { stdout } = await this.execImpl("powershell", [
-      "-NoProfile",
-      "-NonInteractive",
-      "-EncodedCommand",
-      psEncoded(script),
-    ]);
+    const { stdout } = await this.execImpl(
+      "powershell",
+      ["-NoProfile", "-NonInteractive", "-EncodedCommand", psEncoded(script)],
+      buildComputerExecOpts(),
+    );
     return String(stdout || "").trim();
   }
 
@@ -392,7 +407,7 @@ export class ComputerDriver {
     await this._ensureDesktopReady();
     const dir = this.getArtifactsDir();
     const filename = `desktop_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.png`;
-    const filePath = path.join(dir, filename);
+    const filePath = assertNotC(path.join(dir, filename), "computer screenshot");
 
     if (this.remoteUrl) {
       const remote = await this._callRemote("screenshot");

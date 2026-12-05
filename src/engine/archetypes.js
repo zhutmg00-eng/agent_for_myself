@@ -284,28 +284,59 @@ export const DEFAULT_BOT_IDS = ["boss", "coder", "reviewer", "librarian", "explo
  */
 export const ARCHETYPE_TOOLSETS = {
   // 群主：群管理面 + 只读文件/群文件 + 技能；不能写盘、不能跑命令。
-  boss: { role: "owner", posture: null, toolsets: [], extra: [] },
+  boss: { role: "owner", posture: null, toolsets: [], extra: [], mcp: false, plugins: true },
   // 工程师：工作区读写 + 执行；群文件只给「落盘」，不给「移动」（移动会通知全员）。
-  coder: { role: "worker", posture: null, toolsets: ["file", "exec", "room_files_read", "skills"], extra: ["room_file_save"] },
+  coder: { role: "worker", posture: null, toolsets: ["file", "exec", "room_files_read", "skills"], extra: ["room_file_save"], mcp: true, plugins: true },
   // 审查员：只有只读面，天然不含 write/edit/bash。
-  reviewer: { role: "reviewer", posture: null, toolsets: [], extra: [] },
+  reviewer: { role: "reviewer", posture: null, toolsets: [], extra: [], mcp: false, plugins: true },
   // 文件管家：群文件全套 + 只读工作区。
-  librarian: { role: "librarian", posture: null, toolsets: [], extra: [] },
+  librarian: { role: "librarian", posture: null, toolsets: [], extra: [], mcp: false, plugins: true },
   // 侦察员：检索面 + 只读文件/群文件。
-  explore: { role: "member", posture: null, toolsets: ["search", "file_read", "room_files_read"], extra: [] },
+  explore: { role: "member", posture: null, toolsets: ["search", "file_read", "room_files_read"], extra: [], mcp: true, plugins: true },
   // 文案：工作区文件读写（不跑命令）+ 群文件落盘。
-  writer: { role: "writer", posture: null, toolsets: ["file", "room_files_read", "skills"], extra: ["room_file_save"] },
+  writer: { role: "writer", posture: null, toolsets: ["file", "room_files_read", "skills"], extra: ["room_file_save"], mcp: false, plugins: true },
   // 分析师：工作区读写 + 执行 + 群文件落盘。
-  analyst: { role: "worker", posture: null, toolsets: ["file", "exec", "room_files_read", "skills"], extra: ["room_file_save"] },
+  analyst: { role: "worker", posture: null, toolsets: ["file", "exec", "room_files_read", "skills"], extra: ["room_file_save"], mcp: true, plugins: true },
   // 规划师：只读协作面。
-  planner: { role: "member", posture: null, toolsets: ["file_read", "room_files_read", "skills"], extra: [] },
-  general: { role: "member", posture: null, toolsets: [], extra: [] },
+  planner: { role: "member", posture: null, toolsets: ["file_read", "room_files_read", "skills"], extra: [], mcp: false, plugins: true },
+  general: { role: "member", posture: null, toolsets: [], extra: [], mcp: false, plugins: true },
 };
 
 /** 取某个 archetype 的工具面声明（未知 id 回落 general）。 */
 export function toolsetFor(id) {
   const key = String(id || "").trim();
   return ARCHETYPE_TOOLSETS[key] || ARCHETYPE_TOOLSETS.general;
+}
+
+/**
+ * 解析某个 bot 是否允许使用 MCP / Plugin 扩展工具。
+ * 规则：disabled_toolsets 优先禁止；显式 bot/permission 覆盖优先于 archetype 默认值。
+ */
+export function extensionPolicyForBot(bot = {}, permissions = {}) {
+  const toolsetDef = toolsetFor(bot?.archetype || bot?.id);
+  const disabled = new Set(Array.isArray(bot?.disabled_toolsets) ? bot.disabled_toolsets : []);
+  const mcpAllowed =
+    !disabled.has("mcp") &&
+    !disabled.has("all") &&
+    (permissions?.can_use_mcp !== undefined
+      ? Boolean(permissions.can_use_mcp)
+      : bot?.can_use_mcp !== undefined
+        ? Boolean(bot.can_use_mcp)
+        : Boolean(toolsetDef.mcp));
+  const pluginsAllowed =
+    !disabled.has("plugins") &&
+    !disabled.has("all") &&
+    (permissions?.can_use_plugins !== undefined
+      ? Boolean(permissions.can_use_plugins)
+      : bot?.can_use_plugins !== undefined
+        ? Boolean(bot.can_use_plugins)
+        : Boolean(toolsetDef.plugins));
+  const allowedMcpServers = Array.isArray(permissions?.allowed_mcp_servers)
+    ? permissions.allowed_mcp_servers
+    : Array.isArray(bot?.allowed_mcp_servers)
+      ? bot.allowed_mcp_servers
+      : null;
+  return { mcp: mcpAllowed, plugins: pluginsAllowed, allowedMcpServers };
 }
 
 /** Optional per-bot model override (`FUSION_BOT_MODEL_<ID>` env wins). */
@@ -390,6 +421,8 @@ export function buildBot(id, overrides = {}) {
         ? [...overrides.disabledToolsets]
         : [],
     read_only: overrides.read_only !== undefined ? Boolean(overrides.read_only) : Boolean(archetype.readOnly),
+    can_use_mcp: overrides.can_use_mcp !== undefined ? Boolean(overrides.can_use_mcp) : Boolean(toolsetDef.mcp),
+    can_use_plugins: overrides.can_use_plugins !== undefined ? Boolean(overrides.can_use_plugins) : Boolean(toolsetDef.plugins),
     model: overrides.model || modelForBot(archetype.id),
     thinking_level: overrides.thinking_level || "off",
     skills: Array.isArray(overrides.skills) ? overrides.skills : [...(archetype.skills || [])],

@@ -7,14 +7,38 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  isCDrivePath,
+  assertNotC,
+  getCVolumeGuid,
+  buildIsolatedChildEnvFromDirs,
+  captureCDriveSnapshot,
+  diffCDriveSnapshots,
+  getVulnerableCPaths,
+} from "./cdrive_guard.js";
+
+export {
+  isCDrivePath,
+  assertNotC,
+  getCVolumeGuid,
+  captureCDriveSnapshot,
+  diffCDriveSnapshots,
+  getVulnerableCPaths,
+};
 
 const SRC_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(SRC_DIR, "..");
 
-/** Absolute default data root. Overridable with FUSION_DATA_ROOT. */
-export const DATA_ROOT = path.resolve(process.env.FUSION_DATA_ROOT || "D:\\AgentFusion");
+/** Absolute default data root. Overridable with FUSION_DATA_ROOT (strictly off C:). */
+export const DATA_ROOT = assertNotC(
+  process.env.FUSION_DATA_ROOT || "D:\\AgentFusion",
+  "FUSION_DATA_ROOT",
+);
+
+const TEMP_DIR = path.join(DATA_ROOT, "temp");
 
 export const DIRS = {
+  dataRoot: DATA_ROOT,
   data: path.join(DATA_ROOT, "data"),
   workspace: path.join(DATA_ROOT, "workspace"),
   rooms: path.join(DATA_ROOT, "rooms"),
@@ -22,11 +46,24 @@ export const DIRS = {
   sessions: path.join(DATA_ROOT, "sessions"),
   logs: path.join(DATA_ROOT, "logs"),
   cache: path.join(DATA_ROOT, "cache"),
-  temp: path.join(DATA_ROOT, "temp"),
+  temp: TEMP_DIR,
+  tmp: TEMP_DIR,
   fusion: path.join(DATA_ROOT, ".fusion"),
   avatars: path.join(DATA_ROOT, ".fusion", "avatars"),
   skills: path.join(DATA_ROOT, ".fusion", "skills"),
   sharedAgent: path.join(DATA_ROOT, "agents", "_shared"),
+  plugins: path.join(DATA_ROOT, "plugins"),
+  mcp: path.join(DATA_ROOT, "mcp"),
+  playwright: path.join(DATA_ROOT, "cache", "playwright"),
+  playwrightProfiles: path.join(DATA_ROOT, "cache", "playwright-profiles"),
+  electron: path.join(DATA_ROOT, "cache", "electron"),
+  electronUserData: path.join(DATA_ROOT, "electron", "userData"),
+  npmCache: path.join(DATA_ROOT, "cache", "npm"),
+  xdgConfig: path.join(DATA_ROOT, ".config"),
+  xdgState: path.join(DATA_ROOT, ".state"),
+  appData: path.join(DATA_ROOT, "appdata", "roaming"),
+  localAppData: path.join(DATA_ROOT, "appdata", "local"),
+  automationArtifacts: path.join(DATA_ROOT, "automation", "artifacts"),
   dbFile: path.join(DATA_ROOT, "data", "fusion.db"),
   settingsFile: path.join(DATA_ROOT, ".fusion", "settings.json"),
   hooksFile: path.join(DATA_ROOT, ".fusion", "hooks.json"),
@@ -92,16 +129,47 @@ export function piEntryFile() {
   return fs.existsSync(plain) ? plain : null;
 }
 
-export function assertNotC(target, label = "path") {
-  const abs = path.resolve(String(target));
-  if (/^[a-zA-Z]:[\\/]/.test(abs) && abs[0].toUpperCase() === "C") {
-    throw new Error(`refusing to write to C: drive (${label}): ${abs}`);
-  }
-  return abs;
+export function dataPath(...parts) {
+  return assertNotC(path.join(DATA_ROOT, ...parts), "dataPath");
 }
 
-export function dataPath(...parts) {
-  return path.join(DATA_ROOT, ...parts);
+/**
+ * Managed environment variables redirected off C: drive by bootstrapEnv() and
+ * buildIsolatedChildEnv().
+ */
+export const ISOLATED_ENV_KEYS = Object.freeze([
+  "FUSION_DATA_ROOT",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "XDG_CACHE_HOME",
+  "XDG_DATA_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_STATE_HOME",
+  "PLAYWRIGHT_BROWSERS_PATH",
+  "npm_config_cache",
+  "NPM_CONFIG_CACHE",
+  "BUN_INSTALL_CACHE_DIR",
+  "ELECTRON_CACHE",
+  "ELECTRON_BUILDER_CACHE",
+  "NODE_COMPILE_CACHE",
+  "PIP_CACHE_DIR",
+  "UV_CACHE_DIR",
+  "HF_HOME",
+  "PI_CODING_AGENT_DIR",
+  "PI_CODING_AGENT_SESSION_DIR",
+]);
+
+/**
+ * Build an environment object for child processes (Playwright, Electron, Chromium,
+ * node, npm, bun, python/uv/pip, pi-coding-agent, MCP servers) strictly off C:.
+ *
+ * @param {Record<string, string | undefined>} [extraEnv]
+ * @param {{ isolateAppData?: boolean, stripElectronRunAsNode?: boolean, baseEnv?: Record<string, string | undefined> }} [options]
+ * @returns {Record<string, string>}
+ */
+export function buildIsolatedChildEnv(extraEnv = {}, options = {}) {
+  return buildIsolatedChildEnvFromDirs(DIRS, DATA_ROOT, extraEnv, options);
 }
 
 let envDone = false;
@@ -110,24 +178,19 @@ export function bootstrapEnv() {
   if (envDone) return;
   envDone = true;
   ensureDirs();
+  const isolated = buildIsolatedChildEnvFromDirs(DIRS, DATA_ROOT, {}, { isolateAppData: false });
   const set = (k, v) => {
     if (v !== undefined && v !== null) process.env[k] = String(v);
   };
-  // pi configuration/state — everything points at D:.
-  set("PI_CODING_AGENT_DIR", DIRS.sharedAgent);
-  set("PI_CODING_AGENT_SESSION_DIR", DIRS.sessions);
+  for (const key of ISOLATED_ENV_KEYS) {
+    if (isolated[key] !== undefined) set(key, isolated[key]);
+  }
   set("PI_OFFLINE", process.env.FUSION_PI_ONLINE === "1" ? undefined : "1");
   set("PI_SKIP_VERSION_CHECK", "1");
   set("PI_TELEMETRY", "0");
   if (!process.env.PI_CACHE_RETENTION) {
     set("PI_CACHE_RETENTION", process.env.FUSION_CACHE_RETENTION || "long");
   }
-  // Process temp / caches must not land on C:.
-  set("TEMP", DIRS.temp);
-  set("TMP", DIRS.temp);
-  set("TMPDIR", DIRS.temp);
-  set("XDG_CACHE_HOME", DIRS.cache);
-  set("XDG_DATA_HOME", DIRS.data);
 }
 
 export function ensureDirs() {
@@ -136,6 +199,95 @@ export function ensureDirs() {
     assertNotC(dir, "data dir");
     fs.mkdirSync(dir, { recursive: true });
   }
+}
+
+/**
+ * Structured C: drive isolation health & compliance report (consumed by
+ * `/api/...`, Settings UI, and `scripts/audit_cdrive.mjs`).
+ */
+export function getCDriveAuditReport({ env = process.env } = {}) {
+  const roots = {};
+  const envVars = {};
+  const childEnv = {};
+  const violations = [];
+  const warnings = [];
+  let totalChecks = 0;
+  let passedChecks = 0;
+
+  // 1. Audit configured DATA_ROOT and every DIRS entry
+  const dataRootOnC = isCDrivePath(DATA_ROOT);
+  totalChecks++;
+  if (dataRootOnC) {
+    violations.push({ kind: "root", key: "DATA_ROOT", value: DATA_ROOT, reason: "DATA_ROOT resolves to C: drive" });
+  } else {
+    passedChecks++;
+  }
+
+  for (const [key, dirPath] of Object.entries(DIRS)) {
+    const onC = isCDrivePath(dirPath);
+    roots[key] = { path: dirPath, onC };
+    totalChecks++;
+    if (onC) {
+      violations.push({ kind: "dir", key, value: dirPath, reason: `DIRS.${key} resolves to C: drive` });
+    } else {
+      passedChecks++;
+    }
+  }
+
+  // 2. Audit active process env vars
+  for (const key of ISOLATED_ENV_KEYS) {
+    const raw = env[key];
+    const set = Boolean(raw && String(raw).trim());
+    const onC = set ? isCDrivePath(raw) : false;
+    envVars[key] = { value: set ? String(raw) : null, set, onC };
+    totalChecks++;
+    if (onC) {
+      violations.push({ kind: "env", key, value: String(raw), reason: `process.env.${key} points to C: drive` });
+    } else if (!set) {
+      warnings.push({ kind: "env", key, value: null, reason: `process.env.${key} is not set (call bootstrapEnv())` });
+      passedChecks++; // unset doesn't point to C:, though bootstrapEnv() will populate it
+    } else {
+      passedChecks++;
+    }
+  }
+
+  // 3. Audit isolated child process environment (including APPDATA / LOCALAPPDATA)
+  const isolatedChild = buildIsolatedChildEnv({}, { isolateAppData: true, baseEnv: env });
+  const childKeys = [...ISOLATED_ENV_KEYS, "APPDATA", "LOCALAPPDATA"];
+  for (const key of childKeys) {
+    const val = isolatedChild[key] || null;
+    const onC = val ? isCDrivePath(val) : true;
+    childEnv[key] = { value: val, onC };
+    totalChecks++;
+    if (onC) {
+      violations.push({ kind: "child_env", key, value: val, reason: `isolated child env ${key} points to C: drive` });
+    } else {
+      passedChecks++;
+    }
+  }
+
+  const score = totalChecks > 0 ? Math.round((passedChecks / totalChecks) * 100) : 100;
+  const passed = violations.length === 0;
+
+  return {
+    ok: passed,
+    passed,
+    score,
+    platform: process.platform,
+    bootstrapped: envDone,
+    dataRoot: DATA_ROOT,
+    dataRootOnC,
+    totalChecks,
+    passedChecks,
+    violationCount: violations.length,
+    warningCount: warnings.length,
+    roots,
+    envVars,
+    childEnv,
+    violations,
+    warnings,
+    checkedAt: new Date().toISOString(),
+  };
 }
 
 /** Default model id used when nothing is configured. */

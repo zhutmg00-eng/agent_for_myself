@@ -8,7 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { assertNotC } from "./config.js";
+import { DATA_ROOT, assertNotC, isCDrivePath } from "./config.js";
 
 const IGNORED_DIRS = new Set([
   ".git",
@@ -88,17 +88,18 @@ export function resolveInsideProject(rootPath, relPath = "") {
   return { root, target, relPath: path.relative(root, target).replace(/\\/g, "/") };
 }
 
-/** Browse local directories for the UI folder picker modal. */
+/** Browse local directories for the UI folder picker modal (guarded off C:). */
 export function browseDirectory(rawPath = "") {
   let target;
   if (!rawPath || !String(rawPath).trim()) {
-    target = process.cwd();
+    const cwd = process.cwd();
+    target = isCDrivePath(cwd) ? DATA_ROOT : cwd;
   } else {
     const text = String(rawPath).trim();
     const expanded = text.startsWith("~/") || text === "~"
       ? path.join(os.homedir(), text.slice(1))
       : text;
-    target = path.resolve(expanded);
+    target = assertNotC(path.resolve(expanded), "browse directory");
   }
   if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) {
     const err = new Error(`无法打开目录：${target}`);

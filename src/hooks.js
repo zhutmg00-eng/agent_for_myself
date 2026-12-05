@@ -28,8 +28,9 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { DIRS, assertNotC, ensureDirs } from "./config.js";
+import { DIRS, assertNotC, ensureDirs, isCDrivePath } from "./config.js";
 import { createLogger } from "./log.js";
+import { validateSafeWindowsPath } from "./engine/tool_accuracy.js";
 
 const log = createLogger("hooks");
 
@@ -226,15 +227,25 @@ export function checkToolCall(event, rules = null, opts = {}) {
   const input = event?.input || event?.args || {};
   const includeBuiltin = opts.includeBuiltin !== false;
 
-  // Built-in C: write guard (always on)
-  if (includeBuiltin && /^(write|edit)$/.test(toolName)) {
+  // Built-in C: write guard & Windows DOS reserved / NTFS ADS guard (always on)
+  if (includeBuiltin && /^(read|write|edit)$/.test(toolName)) {
     const target = argValue(input, "path");
-    if (target && C_DRIVE_RE.test(target)) {
-      return {
-        block: true,
-        reason: `铁律：禁止写入 C 盘路径（${target}）。请改用 D 盘工作区或群文件空间 room_file_save。`,
-        rule: { ...BUILTIN_RULES[0], id: "builtin.no-c-drive" },
-      };
+    if (target) {
+      if (/^(write|edit)$/.test(toolName) && (C_DRIVE_RE.test(target) || isCDrivePath(target))) {
+        return {
+          block: true,
+          reason: `铁律：禁止写入 C 盘路径（${target}）。请改用 D 盘工作区或群文件空间 room_file_save。`,
+          rule: { ...BUILTIN_RULES[0], id: "builtin.no-c-drive" },
+        };
+      }
+      const winCheck = validateSafeWindowsPath(target);
+      if (!winCheck.safe) {
+        return {
+          block: true,
+          reason: winCheck.reason,
+          rule: { id: `builtin.win-path.${String(winCheck.code || "unsafe").toLowerCase()}`, builtin: true },
+        };
+      }
     }
   }
 
@@ -345,6 +356,13 @@ export function createHooksExtension(hooks = null, opts = {}) {
   const approval = opts.approval || null;
   const approvalContext = opts.approvalContext || {};
   const approvalTimeoutMs = Number(opts.approvalTimeoutMs) > 0 ? Number(opts.approvalTimeoutMs) : 10 * 60 * 1000;
+  const pluginManager = opts.pluginManager || null;
+  const runPluginHookFn =
+    typeof opts.runPluginHook === "function"
+      ? opts.runPluginHook
+      : pluginManager && typeof pluginManager.runHook === "function"
+        ? (ev, payload) => pluginManager.runHook(ev, payload)
+        : null;
 
   const block = (toolName, reason, ruleId = null) => {
     log.warn(`tool_call blocked: ${toolName} — ${reason}`);
@@ -363,7 +381,7 @@ export function createHooksExtension(hooks = null, opts = {}) {
       const toolName = String(event?.toolName || "");
       const input = event?.input || event?.args || {};
 
-      // 1) 静态策略：hooks.json + 内置 C 盘写入/命令守卫
+      // 1) 静态策略：hooks.json + 内置 C 盘写入/命令守卫（最高优先级，插件不可绕过）
       let hit;
       try {
         hit = checkToolCall(event, rules, { includeBuiltin });
@@ -372,6 +390,26 @@ export function createHooksExtension(hooks = null, opts = {}) {
         hit = null;
       }
       if (hit) return block(toolName, hit.reason || "blocked by hook", hit.rule?.id || null);
+
+      // 1.5) 插件 before_tool_call 钩子链（故障隔离：插件异常绝不影响宿主）
+      if (runPluginHookFn) {
+        try {
+          const pluginRes = await runPluginHookFn("before_tool_call", {
+            toolName,
+            input,
+            context: approvalContext,
+          });
+          if (pluginRes?.blocked) {
+            return block(
+              toolName,
+              pluginRes.reason || "blocked by plugin hook",
+              pluginRes.blockedBy ? `plugin.${pluginRes.blockedBy}` : "plugin.hook",
+            );
+          }
+        } catch (err) {
+          log.warn("plugin before_tool_call hook failed (isolated):", err?.message || err);
+        }
+      }
 
       // 2) 审批层：地板 → 缓存 → 模式
       if (!approval) return undefined;
@@ -426,12 +464,27 @@ export function createHooksExtension(hooks = null, opts = {}) {
     });
     // Keep post-tool hooks observable without changing results.
     pi.on("tool_result", async (event) => {
-      const matched = matchPostHooks(String(event?.toolName || ""));
+      const toolName = String(event?.toolName || "");
+      const isError = Boolean(event?.isError);
+      const matched = matchPostHooks(toolName);
       if (matched.length && opts.onPostTool) {
         try {
-          opts.onPostTool({ tool: event?.toolName, isError: Boolean(event?.isError), rules: matched });
+          opts.onPostTool({ tool: toolName, isError, rules: matched });
         } catch {
           /* ignore listener errors */
+        }
+      }
+      if (runPluginHookFn) {
+        try {
+          await runPluginHookFn("after_tool_call", {
+            toolName,
+            input: event?.input || event?.args || {},
+            isError,
+            content: event?.content,
+            context: approvalContext,
+          });
+        } catch (err) {
+          log.warn("plugin after_tool_call hook failed (isolated):", err?.message || err);
         }
       }
       return undefined;

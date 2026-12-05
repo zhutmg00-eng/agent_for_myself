@@ -9,6 +9,14 @@
  */
 import { createLogger } from "../log.js";
 import { BotRunner } from "../engine/bot.js";
+import { extensionPolicyForBot } from "../engine/archetypes.js";
+import {
+  canonicalizeTools,
+  appendDeferredReminderToPrompt,
+  extractUsageCacheStats,
+} from "../engine/cache_optimizer.js";
+import { getMcpCustomTools } from "../mcp/index.js";
+import { getPluginCustomTools, getPluginManager } from "../plugins/index.js";
 import { createBrowserTools } from "../automation/browser.js";
 import { createComputerTools } from "../automation/computer.js";
 import { detectGitBranch } from "../projects.js";
@@ -46,6 +54,11 @@ export class DirectChatManager {
     this.memory = deps.memory || null;
     this.automation = deps.automation || null;
     this.perfMonitor = deps.perfMonitor || null;
+    this.mcpManager = deps.mcpManager || null;
+    this.pluginManager = deps.pluginManager || null;
+    this.extraCustomToolsProvider = typeof deps.extraCustomToolsProvider === "function"
+      ? deps.extraCustomToolsProvider
+      : null;
     this._runnerFactory = typeof deps.runnerFactory === "function" ? deps.runnerFactory : (opts) => new BotRunner(opts);
 
     /** @type {Map<string, BotRunner>} */
@@ -58,6 +71,10 @@ export class DirectChatManager {
     this._busy = new Set();
     /** @type {Map<string, string>} last injected project+branch signature per DM session (`dsh` delta-facts) */
     this._lastProjectSig = new Map();
+    /** @type {Map<string, string>} last injected memory snapshot per DM session (Zone B tail delta) */
+    this._lastMemorySig = new Map();
+    /** @type {Map<string, string>} last injected calendar date (YYYY-MM-DD) per DM session (Zone B tail delta) */
+    this._lastDateSig = new Map();
   }
 
   _botRecord(botId) {
@@ -79,11 +96,28 @@ export class DirectChatManager {
     return this.store?.getProject?.(candidateId) || null;
   }
 
-  _buildCustomTools(bot) {
+  /**
+   * Single choke point for resolving all DM custom tools (browser + computer +
+   * optional MCP/plugin tools via `extraCustomToolsProvider`), canonically sorted
+   * so Zone A `tools[]` stays byte-stable across turns.
+   */
+  resolveExtraCustomTools(bot, project = null) {
     const tools = [];
+    const seen = new Set();
+    const pushTools = (list) => {
+      if (!Array.isArray(list)) return;
+      for (const t of list) {
+        if (!t || typeof t !== "object") continue;
+        const name = String(t.name || t.function?.name || "").trim();
+        if (!name || seen.has(name)) continue;
+        seen.add(name);
+        tools.push(t);
+      }
+    };
+
     const sessionKey = `dm-${bot.id}`;
     if (bot.can_use_browser && this.automation?.browser) {
-      tools.push(...createBrowserTools({
+      pushTools(createBrowserTools({
         manager: this.automation.browser,
         sessionKey,
         canUse: () => Boolean(this._botRecord(bot.id)?.can_use_browser),
@@ -91,13 +125,55 @@ export class DirectChatManager {
       }));
     }
     if (bot.can_use_computer && this.automation?.computer) {
-      tools.push(...createComputerTools({
+      pushTools(createComputerTools({
         driver: this.automation.computer,
         canUse: () => Boolean(this._botRecord(bot.id)?.can_use_computer),
         botId: bot.id,
       }));
     }
-    return tools;
+    const policy = extensionPolicyForBot(bot, {});
+    if (policy.mcp) {
+      try {
+        pushTools(getMcpCustomTools({
+          botId: bot.id,
+          allowedServers: policy.allowedMcpServers,
+          projectDir: project?.root_path || null,
+          readOnly: Boolean(bot.read_only),
+          manager: this.mcpManager || null,
+        }));
+      } catch (err) {
+        log.warn("dm getMcpCustomTools failed", err?.message || err);
+      }
+    }
+    if (policy.plugins) {
+      try {
+        pushTools(getPluginCustomTools({
+          botId: bot.id,
+          readOnly: Boolean(bot.read_only),
+          manager: this.pluginManager || null,
+        }));
+      } catch (err) {
+        log.warn("dm getPluginCustomTools failed", err?.message || err);
+      }
+    }
+    if (typeof this.extraCustomToolsProvider === "function") {
+      try {
+        pushTools(this.extraCustomToolsProvider({
+          bot,
+          botId: bot.id,
+          roomId: null,
+          project,
+          cwd: project?.root_path || null,
+        }));
+      } catch (err) {
+        log.warn("dm extraCustomToolsProvider failed", err?.message || err);
+      }
+    }
+    return canonicalizeTools(tools) || [];
+  }
+
+  _buildCustomTools(bot, project = null) {
+    return this.resolveExtraCustomTools(bot, project);
   }
 
   runnerFor(botId) {
@@ -116,7 +192,15 @@ export class DirectChatManager {
       return runner;
     }
 
-    const customTools = this._buildCustomTools(bot);
+    let pluginMgr = this.pluginManager;
+    if (!pluginMgr) {
+      try {
+        pluginMgr = getPluginManager();
+      } catch {
+        pluginMgr = null;
+      }
+    }
+    const customTools = this.resolveExtraCustomTools(bot, project);
     runner = this._runnerFactory({
       bot,
       engine: this.engine,
@@ -125,6 +209,8 @@ export class DirectChatManager {
       hooks: this.hooks,
       skills: this.skills,
       approval: this.approval,
+      mcpManager: this.mcpManager,
+      pluginManager: pluginMgr,
       cwd: targetCwd,
       roomContext: {
         roomId: null,
@@ -132,6 +218,7 @@ export class DirectChatManager {
         topic: project ? `项目目录：${project.name} (${project.root_path})` : "1v1 高效直连会话",
       },
       customTools,
+      extraCustomToolsProvider: this.extraCustomToolsProvider,
       tools: bot?.tools || bot?.allowed_tools,
     });
     this._runners.set(id, runner);
@@ -231,6 +318,8 @@ export class DirectChatManager {
       this._runners.delete(id);
     }
     this._lastProjectSig.delete(id);
+    this._lastMemorySig.delete(id);
+    this._lastDateSig.delete(id);
     this.store?.clearDmMessages?.(id);
     void this._emit(id, "cleared", { bot_id: id });
     return { ok: true, bot_id: id };
@@ -281,8 +370,9 @@ export class DirectChatManager {
     return { status: "accepted", bot_id: id, message: userMsg, project_id: project?.id || null };
   }
 
-  _buildPrompt(botId, userText, project) {
+  _buildPrompt(botId, userText, project, { now = () => Date.now(), reminders = [] } = {}) {
     const parts = [];
+    const deferred = [...(Array.isArray(reminders) ? reminders : [])];
     const runner = this._runners.get(botId);
     const sessionFresh = !runner?.isReady;
 
@@ -301,6 +391,32 @@ export class DirectChatManager {
       this._lastProjectSig.delete(botId);
     }
 
+    // Deferred Zone B memory delta (never mutate Zone A system prompt!)
+    if (this.memory?.contextBlock) {
+      try {
+        const memBlocks = [];
+        const botMem = String(this.memory.contextBlock({ scope: "bot", botId, budgetChars: 800 }) || "").trim();
+        const globalMem = String(this.memory.contextBlock({ scope: "global", budgetChars: 600 }) || "").trim();
+        if (botMem) memBlocks.push(botMem);
+        if (globalMem) memBlocks.push(globalMem);
+        const memSig = memBlocks.join("\n---\n");
+        if (memSig && (sessionFresh || this._lastMemorySig.get(botId) !== memSig)) {
+          this._lastMemorySig.set(botId, memSig);
+          deferred.push({ kind: "memory-delta", content: memSig });
+        }
+      } catch (err) {
+        log.warn("dm memory delta failed", err?.message || err);
+      }
+    }
+
+    // Deferred Zone B calendar-day transition (only emitted when date rolls over mid-session)
+    const today = new Date(now()).toISOString().slice(0, 10);
+    const prevDate = this._lastDateSig.get(botId);
+    if (prevDate && prevDate !== today) {
+      deferred.push({ kind: "date-change", content: `Current date changed from ${prevDate} to ${today}.` });
+    }
+    this._lastDateSig.set(botId, today);
+
     // Include short recent history only when session is freshly created
     if (sessionFresh && this.store?.listDmMessages) {
       const recent = this.store.listDmMessages(botId, 12);
@@ -312,7 +428,7 @@ export class DirectChatManager {
       }
     }
     parts.push(`=== 用户直连消息（1v1 高效模式） ===\n${userText}`);
-    return parts.join("\n\n");
+    return appendDeferredReminderToPrompt(parts.join("\n\n"), deferred);
   }
 
   async _executeTurn(botId, userText, project) {
@@ -393,13 +509,15 @@ export class DirectChatManager {
 
     const telemetry = result?.telemetry || null;
     if (telemetry) {
+      const usageStats = extractUsageCacheStats(result?.usage || telemetry);
       this.perfMonitor?.recordTurnTelemetry?.({
         tps: telemetry.tps,
         ttft_ms: telemetry.ttft_ms,
-        input_tokens: result?.usage?.input || 0,
-        output_tokens: result?.usage?.output || 0,
-        cache_read_tokens: result?.usage?.cacheRead || telemetry.cache_read_tokens || 0,
-        cache_write_tokens: result?.usage?.cacheWrite || telemetry.cache_write_tokens || 0,
+        input_tokens: usageStats.inputTokens,
+        output_tokens: usageStats.outputTokens,
+        cache_read_tokens: usageStats.cacheHitTokens,
+        cache_miss_tokens: usageStats.cacheMissTokens,
+        cache_write_tokens: usageStats.cacheWriteTokens,
         bot_id: botId,
       });
     }

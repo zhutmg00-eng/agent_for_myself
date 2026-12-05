@@ -462,15 +462,21 @@ export async function abortDm(botId) {
   return res;
 }
 
+function cleanPreviewText(raw) {
+  const s = splitThink(String(raw ?? ""));
+  const body = s.hasThink ? (s.answer || s.thinking) : String(raw ?? "");
+  return body.replace(/\s+/g, " ").trim();
+}
+
 export function dmLastPreview(botId) {
   const list = state.dmMessages[botId];
   if (Array.isArray(list) && list.length) {
     const last = list[list.length - 1];
-    return String(last?.content || "").replace(/\s+/g, " ").slice(0, 48);
+    return cleanPreviewText(last?.content || "").slice(0, 48);
   }
   const summary = state.dms?.[botId];
   if (summary?.last_content) {
-    return String(summary.last_content).replace(/\s+/g, " ").slice(0, 48);
+    return cleanPreviewText(summary.last_content).slice(0, 48);
   }
   return "";
 }
@@ -1563,11 +1569,11 @@ function updatePlanStep(subtaskId, status) {
 
 export function roomLastPreview(roomId) {
   if (lastMessageCache[roomId]) {
-    return String(lastMessageCache[roomId]).replace(/\s+/g, " ").slice(0, 60);
+    return cleanPreviewText(lastMessageCache[roomId]).slice(0, 60);
   }
   const list = state.messages[roomId] || [];
   const msg = [...list].reverse().find((m) => m.type === "msg" && m.speaker !== "user");
-  return msg ? String(msg.content).replace(/\s+/g, " ").slice(0, 60) : "";
+  return msg ? cleanPreviewText(msg.content).slice(0, 60) : "";
 }
 
 export function activeMembers(roomId) {

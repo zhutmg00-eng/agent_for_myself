@@ -13,6 +13,7 @@ import {
   scrollToBottom, isNearBottom, escapeAttr, pickAvatarFile, fileToAvatarDataUrl,
 } from "../ui.js";
 import { renderMarkdown } from "../markdown.js";
+import { highlightCode } from "../highlight.js";
 import { splitThink, thinkingPanelHTML, bindThinkingPanels, ensureThinkingTicker } from "../thinking.js";
 import {
   formatModelShort, buildModelSelectOptionsHTML, promptCustomModel, CUSTOM_MODEL_VALUE,
@@ -124,6 +125,25 @@ export function formatDuration(ms) {
   return `${(n / 1000).toFixed(1)}s`;
 }
 
+export function parseToolSource(tool = {}) {
+  const rawName = String(tool.name || tool.tool || "tool");
+  const mcpMatch = rawName.match(/^mcp__([^_]+)__(.+)$/);
+  if (mcpMatch) {
+    return { kind: "mcp", sourceLabel: mcpMatch[1], displayName: mcpMatch[2], rawName };
+  }
+  if (tool.source === "mcp" || tool.mcp_server || tool.server) {
+    return { kind: "mcp", sourceLabel: String(tool.mcp_server || tool.server || "server"), displayName: rawName, rawName };
+  }
+  const pluginMatch = rawName.match(/^plugin__([^_]+)__(.+)$/);
+  if (pluginMatch) {
+    return { kind: "plugin", sourceLabel: pluginMatch[1], displayName: pluginMatch[2], rawName };
+  }
+  if (tool.source === "plugin" || tool.plugin_id || tool.plugin) {
+    return { kind: "plugin", sourceLabel: String(tool.plugin_id || tool.plugin || "plugin"), displayName: rawName, rawName };
+  }
+  return { kind: "builtin", sourceLabel: "", displayName: rawName, rawName };
+}
+
 export function formatToolParams(args) {
   if (!args || (typeof args === "object" && Object.keys(args).length === 0)) {
     return `<span style="color:var(--text-3);font-size:11px">无参数</span>`;
@@ -148,19 +168,23 @@ export function formatToolParams(args) {
         <span class="tool-param-v">${escapeHtml(String(args[k]))}</span>
       </div>`).join("")}</div>`;
   }
-  return `<pre class="tool-code-block"><code>${escapeHtml(JSON.stringify(args, null, 2))}</code></pre>`;
+  return `<pre class="tool-code-block"><code>${highlightCode(JSON.stringify(args, null, 2), "json")}</code></pre>`;
 }
 
 export function formatToolOutput(rawOutput) {
   if (rawOutput === undefined || rawOutput === null || rawOutput === "") {
     return { html: `<span style="color:var(--text-3);font-size:11px">（执行完成，无返回内容）</span>`, isClamped: false, lineCount: 0, rawText: "" };
   }
-  const text = typeof rawOutput === "string" ? rawOutput : JSON.stringify(rawOutput, null, 2);
+  const isObj = typeof rawOutput !== "string";
+  const text = isObj ? JSON.stringify(rawOutput, null, 2) : rawOutput;
   const lines = text.split("\n");
   const lineCount = lines.length;
   const isClamped = lineCount > 6 || text.length > 240;
+  const trimmed = text.trim();
+  const looksJson = isObj || ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]")));
+  const rendered = looksJson ? highlightCode(text, "json") : escapeHtml(text);
   return {
-    html: `<pre class="tool-code-block"><code>${escapeHtml(text)}</code></pre>`,
+    html: `<pre class="tool-code-block"><code>${rendered}</code></pre>`,
     isClamped,
     lineCount,
     rawText: text,
@@ -169,6 +193,7 @@ export function formatToolOutput(rawOutput) {
 
 export function toolCardHTML(tool, options = {}) {
   const toolName = tool.name || tool.tool || "tool";
+  const src = parseToolSource(tool);
   const stateVal = tool.status || tool.state || (tool.ok === false || tool.failed ? "error" : "success");
   const isRunning = stateVal === "running";
   const isError = stateVal === "error" || stateVal === "failed" || tool.ok === false || tool.failed;
@@ -180,12 +205,18 @@ export function toolCardHTML(tool, options = {}) {
   const artifactMatch = outInfo.rawText.match(/\/api\/automation\/artifacts\/[a-zA-Z0-9._-]+\.png/i);
   const artifactUrl = artifactMatch ? artifactMatch[0] : "";
   const toolId = tool.id || `tc_${Math.random().toString(36).slice(2, 8)}`;
+  const sourceBadge = src.kind === "mcp"
+    ? `<span class="tool-source-badge is-mcp" title="MCP 服务器：${escapeAttr(src.sourceLabel)}">${ICONS.plug}<span>MCP · ${escapeHtml(src.sourceLabel)}</span></span>`
+    : src.kind === "plugin"
+      ? `<span class="tool-source-badge is-plugin" title="扩展插件：${escapeAttr(src.sourceLabel)}">${ICONS.puzzle}<span>Plugin · ${escapeHtml(src.sourceLabel)}</span></span>`
+      : "";
 
   return `
-    <div class="tool-card is-${stateVal}${isExpanded ? " is-expanded" : ""}" data-tool-card="${escapeAttr(toolId)}">
+    <div class="tool-card is-${stateVal}${isExpanded ? " is-expanded" : ""}" data-tool-card="${escapeAttr(toolId)}" data-tool-source="${escapeAttr(src.kind)}">
       <div class="tool-card-head" role="button" tabindex="0" aria-expanded="${isExpanded ? "true" : "false"}">
         ${toolIconSVG(toolName)}
-        <span class="tool-name-badge">${escapeHtml(toolName)}</span>
+        ${sourceBadge}
+        <span class="tool-name-badge">${escapeHtml(src.displayName)}</span>
         <span class="tool-name" style="display:none">${escapeHtml(toolName)}</span>
         <span class="tool-status ${isError ? "is-failed" : "is-ok"}" style="display:none">${isError ? "失败" : "成功"}</span>
         <span class="tool-state-indicator is-${stateVal}">
@@ -1143,10 +1174,14 @@ export class GroupView {
     const speakerModel = item.model || state.botsById[item.speaker]?.model || state.settings?.model || state.health?.model || "";
     const modelTag = `<span class="msg-model" title="${escapeAttr(speakerModel)}">${escapeHtml(formatModelShort(speakerModel, state.models))}</span>`;
     const toolsHTML = tools && tools.length ? toolsClusterHTML(tools) : "";
-    const telem = item.telemetry || (item.tps || item.ttft_ms ? item : null);
+    const telem = item.telemetry || (item.tps || item.ttft_ms || item.cache_hit_rate != null ? item : null);
     const telemetryPill = telem?.tps || telem?.ttft_ms
       ? `<span class="msg-telemetry-pill" title="TTFT: ${telem.ttft_ms ?? 0}ms · 速率: ${telem.tps ?? 0} tok/s · 耗时: ${item.ms ?? telem.total_ms ?? 0}ms">${ICONS.bolt}<span>${telem.tps ?? 0} tok/s · ${telem.ttft_ms ?? 0}ms</span></span>`
       : (item.ms ? `<span class="msg-telemetry-pill" title="耗时: ${item.ms}ms">${ICONS.bolt}<span>${item.ms}ms</span></span>` : "");
+    const rawCachePct = telem?.cache_hit_rate_pct ?? (telem?.cache_hit_rate != null ? Number(telem.cache_hit_rate) * (Number(telem.cache_hit_rate) <= 1 ? 100 : 1) : null);
+    const cachePill = rawCachePct != null && Number.isFinite(Number(rawCachePct)) && Number(rawCachePct) > 0
+      ? `<span class="msg-cache-pill" title="Prompt KV-Cache 命中率：${Number(rawCachePct).toFixed(1)}%${telem?.cache_read_tokens ? `（命中 ${telem.cache_read_tokens} tok）` : ""}">${ICONS.gauge}<span>KV ${Math.round(Number(rawCachePct))}%</span></span>`
+      : "";
 
     /* Reasoning models inline their chain-of-thought — split it out of the
      * answer and render as a collapsible pill above the bubble. */
@@ -1166,6 +1201,7 @@ export class GroupView {
           <span class="msg-tag">${escapeHtml(p.role)}</span>
           ${modelTag}
           ${evidenceBadgeHTML(item.evidence, item, room?.room_id || this.roomId)}
+          ${cachePill}
           ${telemetryPill}
           <span class="msg-time">${formatTime(item.ts)}</span>
         </div>

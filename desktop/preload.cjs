@@ -44,6 +44,8 @@ contextBridge.exposeInMainWorld('fusionDesktop', {
   product: info.product || 'AgentFusion',
   version: info.version || '',
   dataRoot: info.dataRoot || '',
+  electronDir: info.electronDir || '',
+  cDriveIsolated: info.cDriveIsolated !== false,
   logFile: info.logFile || '',
   port: info.port || 0,
   url: info.url || '',

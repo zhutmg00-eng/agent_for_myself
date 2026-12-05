@@ -1,3 +1,4 @@
+import "./_helpers/env.mjs";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -13,6 +14,8 @@ import {
   optimizeProviderPayload,
   buildStableRoomAppendix,
   computeCacheHitRate,
+  extractUsageCacheStats,
+  PrefixCacheTracker,
 } from "../src/engine/cache_optimizer.js";
 
 import {
@@ -221,6 +224,19 @@ describe("Prompt Cache Optimizer (dsh Three Assembly Lines & OpenCode Breakpoint
     const key = buildStablePromptCacheKey({ sessionKey: "room:r-1:coder", modelId: "auto/deepseek-v4.1-flash", prefixHash: "abcdef0123456789" });
     assert.ok(key.length <= 64);
     assert.match(key, /^[a-zA-Z0-9_:.-]+$/);
+
+    // DeepSeek native prompt_cache_hit_tokens must NOT double-count against prompt_tokens
+    const dsHit = extractUsageCacheStats({
+      prompt_tokens: 10000,
+      prompt_cache_hit_tokens: 9600,
+      prompt_cache_miss_tokens: 400,
+      completion_tokens: 150,
+    });
+    assert.equal(dsHit.protocol, "deepseek");
+    assert.equal(dsHit.hitRatePct, 96);
+    assert.equal(dsHit.totalPromptTokens, 10000);
+    assert.equal(dsHit.cacheMissTokens, 400);
+    assert.equal(dsHit.estimatedCostSavingsPct, 86.4);
   });
 });
 

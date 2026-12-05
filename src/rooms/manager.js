@@ -36,7 +36,7 @@ export class RoomManager {
    *          archetypes?:object, approval?:object, memory?:object, telemetry?:object,
    *          curator?:object}} deps
    */
-  constructor({ store, events, engine, hooks, skills, archetypes, approval = null, memory = null, telemetry = null, curator = null, automation = null } = {}) {
+  constructor({ store, events, engine, hooks, skills, archetypes, approval = null, memory = null, telemetry = null, curator = null, automation = null, mcpManager = null, pluginManager = null } = {}) {
     this.store = store;
     this.events = events;
     this.engine = engine;
@@ -53,6 +53,10 @@ export class RoomManager {
     this.curator = curator;
     /** 浏览器与桌面操控引擎（src/automation/*）。 */
     this.automation = automation;
+    /** MCP 服务管理器（src/mcp/*）。 */
+    this.mcpManager = mcpManager;
+    /** 扩展插件管理器（src/plugins/*）。 */
+    this.pluginManager = pluginManager;
     /** @type {Map<string, Room>} */
     this.rooms = new Map();
   }
@@ -81,6 +85,8 @@ export class RoomManager {
           memory: this.memory,
           telemetry: this.telemetry,
           automation: this.automation,
+          mcpManager: this.mcpManager,
+          pluginManager: this.pluginManager,
           manager: this,
         });
         await room.loadMembers();
@@ -161,6 +167,8 @@ export class RoomManager {
       memory: this.memory,
       telemetry: this.telemetry,
       automation: this.automation,
+      mcpManager: this.mcpManager,
+      pluginManager: this.pluginManager,
       manager: this,
     });
     room.members = [...members];

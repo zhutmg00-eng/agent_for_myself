@@ -27,7 +27,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { createLogger } from "../log.js";
-import { stableStringify } from "./cache_optimizer.js";
+import { sortKeysDeep, stableStringify } from "./cache_optimizer.js";
 
 const log = createLogger("engine.tool_accuracy");
 
@@ -155,6 +155,77 @@ export function resolveToolName(rawName, activeToolNames = []) {
     return { name: aliased, repaired: true, originalName, strategy: "alias" };
   }
 
+  // MCP & Plugin qualified name resolution:
+  //   - `mcp:server:tool` / `mcp.server.tool` / `mcp/server/tool` / `server.tool` / `server/tool` / `server:tool`
+  //     -> `mcp__<server>__<tool>`
+  //   - `plugin:id:tool` / `plugin.id.tool` / `plugin/id/tool` / `id.tool`
+  //     -> `plugin__<id>__<tool>`
+  const normSeg = (s) => String(s || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  const mcpActive = [];
+  const pluginActive = [];
+  for (const candidate of active) {
+    const m = candidate.match(/^mcp__([^_](?:.*?[^_])?)__(.+)$/);
+    if (m) {
+      mcpActive.push({ candidate, server: normSeg(m[1]), tool: normSeg(m[2]) });
+      continue;
+    }
+    const p = candidate.match(/^plugin__([^_](?:.*?[^_])?)__(.+)$/);
+    if (p) {
+      pluginActive.push({ candidate, plugin: normSeg(p[1]), tool: normSeg(p[2]) });
+    }
+  }
+
+  if (mcpActive.length || pluginActive.length) {
+    const explicitMcp = stripped.match(/^mcp[:./_-]([^:./]+)[:./](.+)$/i);
+    if (explicitMcp) {
+      const wantSrv = normSeg(explicitMcp[1]);
+      const wantTool = normSeg(explicitMcp[2]);
+      const hit = mcpActive.find((x) => x.server === wantSrv && x.tool === wantTool);
+      if (hit) return { name: hit.candidate, repaired: true, originalName, strategy: "mcp_qualified" };
+    }
+
+    const explicitPlugin = stripped.match(/^plugin[:./_-]([^:./]+)[:./](.+)$/i);
+    if (explicitPlugin) {
+      const wantPlug = normSeg(explicitPlugin[1]);
+      const wantTool = normSeg(explicitPlugin[2]);
+      const hit = pluginActive.find((x) => x.plugin === wantPlug && x.tool === wantTool);
+      if (hit) return { name: hit.candidate, repaired: true, originalName, strategy: "plugin_qualified" };
+    }
+
+    const pairMatch = stripped.match(/^([^:./\s]+)[:./](.+)$/);
+    if (pairMatch) {
+      const left = normSeg(pairMatch[1]);
+      const right = normSeg(pairMatch[2]);
+      const mcpHit = mcpActive.find((x) => x.server === left && x.tool === right);
+      if (mcpHit) return { name: mcpHit.candidate, repaired: true, originalName, strategy: "mcp_qualified" };
+      const plugHit = pluginActive.find((x) => x.plugin === left && x.tool === right);
+      if (plugHit) return { name: plugHit.candidate, repaired: true, originalName, strategy: "plugin_qualified" };
+    }
+
+    // Unambiguous bare tool name -> unique `mcp__<server>__<tool>` or `plugin__<id>__<tool>`
+    const wantBare = normSeg(stripped);
+    if (wantBare) {
+      const mcpBareHits = mcpActive.filter((x) => x.tool === wantBare);
+      const pluginBareHits = pluginActive.filter((x) => x.tool === wantBare);
+      const allBareHits = [...mcpBareHits, ...pluginBareHits];
+      if (allBareHits.length === 1) {
+        const strategy = mcpBareHits.length === 1 ? "mcp_bare_unique" : "plugin_bare_unique";
+        return { name: allBareHits[0].candidate, repaired: true, originalName, strategy };
+      }
+      if (allBareHits.length > 1) {
+        const candidates = allBareHits.map((h) => h.candidate).sort();
+        return {
+          name: originalName,
+          repaired: false,
+          originalName,
+          strategy: null,
+          suggestion: candidates[0],
+          candidates,
+        };
+      }
+    }
+  }
+
   // Safe Levenshtein typo match (distance <= 1, or <= 2 for longer names >= 8 chars), must be unique
   const maxDist = normalized.length >= 8 ? 2 : 1;
   let best = null;
@@ -266,7 +337,36 @@ function normalizeEditItem(item, repairs) {
   return out;
 }
 
-/** Coerce primitive argument types safely based on JSON Schema property definitions. */
+/** Normalize a parameter name for case/camelCase/snake_case fuzzy comparison. */
+function normalizeParamKey(key) {
+  return String(key || "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+}
+
+/** Coerce a single primitive value to a target JSON Schema primitive type if safe. */
+function coercePrimitive(val, targetType) {
+  if ((targetType === "number" || targetType === "integer") && typeof val === "string" && val.trim() !== "") {
+    const parsed = Number(val.trim());
+    if (Number.isFinite(parsed)) {
+      return { coerced: true, value: targetType === "integer" ? Math.trunc(parsed) : parsed, kind: "coerce_num" };
+    }
+  } else if (targetType === "boolean" && typeof val === "string") {
+    const lower = val.trim().toLowerCase();
+    if (lower === "true" || lower === "1" || lower === "yes") {
+      return { coerced: true, value: true, kind: "coerce_bool" };
+    }
+    if (lower === "false" || lower === "0" || lower === "no") {
+      return { coerced: true, value: false, kind: "coerce_bool" };
+    }
+  } else if (targetType === "string" && (typeof val === "number" || typeof val === "boolean")) {
+    return { coerced: true, value: String(val), kind: "coerce_str" };
+  }
+  return { coerced: false, value: val, kind: null };
+}
+
+/** Coerce argument types safely based on JSON Schema property definitions (including stringified JSON objects/arrays). */
 function coerceBySchema(obj, schema, repairs) {
   const props = schema?.properties;
   if (!props || typeof props !== "object") return obj;
@@ -274,7 +374,9 @@ function coerceBySchema(obj, schema, repairs) {
   for (const [key, propSchema] of Object.entries(props)) {
     if (!(key in obj)) continue;
     const val = obj[key];
-    const targetType = Array.isArray(propSchema?.type) ? propSchema.type[0] : propSchema?.type;
+    const targetType = Array.isArray(propSchema?.type)
+      ? propSchema.type.find((t) => t !== "null") || propSchema.type[0]
+      : propSchema?.type;
 
     if (val === null && !(Array.isArray(propSchema?.type) && propSchema.type.includes("null"))) {
       // Remove optional explicit null that trips strict JSON Schema validators
@@ -286,22 +388,31 @@ function coerceBySchema(obj, schema, repairs) {
       continue;
     }
 
-    if ((targetType === "number" || targetType === "integer") && typeof val === "string" && val.trim() !== "") {
-      const parsed = Number(val.trim());
-      if (Number.isFinite(parsed)) {
-        obj[key] = targetType === "integer" ? Math.trunc(parsed) : parsed;
-        repairs.push(`coerce_num:${key}`);
+    if (targetType === "object" && typeof val === "string") {
+      const trimmed = val.trim();
+      if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            obj[key] = parsed;
+            repairs.push(`parse_object:${key}`);
+            if (propSchema?.properties) {
+              coerceBySchema(obj[key], propSchema, repairs);
+            }
+          }
+        } catch {
+          /* ignore invalid JSON */
+        }
       }
-    } else if (targetType === "boolean" && typeof val === "string") {
-      const lower = val.trim().toLowerCase();
-      if (lower === "true" || lower === "1") {
-        obj[key] = true;
-        repairs.push(`coerce_bool:${key}`);
-      } else if (lower === "false" || lower === "0") {
-        obj[key] = false;
-        repairs.push(`coerce_bool:${key}`);
-      }
-    } else if (targetType === "array" && typeof val === "string") {
+      continue;
+    }
+
+    if (targetType === "object" && val && typeof val === "object" && !Array.isArray(val) && propSchema?.properties) {
+      coerceBySchema(val, propSchema, repairs);
+      continue;
+    }
+
+    if (targetType === "array" && typeof val === "string") {
       const trimmed = val.trim();
       if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
         try {
@@ -314,12 +425,168 @@ function coerceBySchema(obj, schema, repairs) {
           /* ignore invalid JSON */
         }
       }
-    } else if (targetType === "string" && typeof val === "number") {
-      obj[key] = String(val);
-      repairs.push(`coerce_str:${key}`);
+    }
+
+    if (targetType === "array" && Array.isArray(obj[key]) && propSchema?.items?.type) {
+      const itemType = Array.isArray(propSchema.items.type) ? propSchema.items.type[0] : propSchema.items.type;
+      let changedItem = false;
+      const mapped = obj[key].map((item) => {
+        const res = coercePrimitive(item, itemType);
+        if (res.coerced) changedItem = true;
+        return res.value;
+      });
+      if (changedItem) {
+        obj[key] = mapped;
+        repairs.push(`coerce_items:${key}`);
+      }
+      continue;
+    }
+
+    const prim = coercePrimitive(val, targetType);
+    if (prim.coerced) {
+      obj[key] = prim.value;
+      repairs.push(`${prim.kind}:${key}`);
     }
   }
   return obj;
+}
+
+/**
+ * Auto-map unknown parameter keys to missing JSON Schema `properties` via
+ * case/camel/snake normalization or unambiguous Levenshtein match.
+ */
+function fuzzyMapUnknownParams(obj, schema, repairs) {
+  const props = schema?.properties;
+  if (!props || typeof props !== "object") return;
+  const schemaKeys = Object.keys(props);
+  if (!schemaKeys.length) return;
+  const schemaKeySet = new Set(schemaKeys);
+
+  for (const key of Object.keys(obj)) {
+    if (schemaKeySet.has(key)) continue;
+    const missingKeys = schemaKeys.filter((k) => obj[k] === undefined);
+    if (!missingKeys.length) break;
+
+    const normUnknown = normalizeParamKey(key);
+    if (!normUnknown) continue;
+
+    // 1. Exact case/camelCase/snake_case normalized match (`fileId` -> `file_id`, `maxLines` -> `max_lines`)
+    const normHits = missingKeys.filter((k) => normalizeParamKey(k) === normUnknown);
+    if (normHits.length === 1) {
+      const target = normHits[0];
+      obj[target] = obj[key];
+      delete obj[key];
+      repairs.push(`fuzzy_key:${key}->${target}`);
+      continue;
+    }
+
+    // 2. Safe unique Levenshtein typo match (dist <= 1, or <= 2 for longer keys >= 6 chars)
+    const maxDist = normUnknown.length >= 6 ? 2 : 1;
+    let best = null;
+    let bestDist = maxDist + 1;
+    let tie = false;
+    for (const candidate of missingKeys) {
+      const d = levenshtein(normUnknown, normalizeParamKey(candidate));
+      if (d < bestDist) {
+        bestDist = d;
+        best = candidate;
+        tie = false;
+      } else if (d === bestDist) {
+        tie = true;
+      }
+    }
+    if (best && !tie && bestDist <= maxDist) {
+      obj[best] = obj[key];
+      delete obj[key];
+      repairs.push(`fuzzy_key:${key}->${best}`);
+    }
+  }
+}
+
+/**
+ * Lightweight pre-execution JSON Schema argument validator.
+ * Checks required fields, basic JSON Schema types, enum values, and unknown keys
+ * (with fuzzy closest-property suggestions so models can self-correct in 1 turn).
+ */
+export function validateToolArguments(toolName, args, schema = null) {
+  const result = {
+    valid: true,
+    errors: [],
+    missingRequired: [],
+    unknownKeys: [],
+    suggestions: {},
+  };
+  if (!schema || typeof schema !== "object") return result;
+
+  if (!args || typeof args !== "object" || Array.isArray(args)) {
+    result.valid = false;
+    result.errors.push(`Tool "${toolName}" expects an object of arguments`);
+    return result;
+  }
+
+  const props = schema.properties && typeof schema.properties === "object" ? schema.properties : {};
+  const propKeys = Object.keys(props);
+  const propSet = new Set(propKeys);
+  const required = Array.isArray(schema.required) ? schema.required : [];
+
+  for (const reqKey of required) {
+    if (args[reqKey] === undefined || args[reqKey] === null) {
+      result.missingRequired.push(reqKey);
+      const expectedType = props[reqKey]?.type ? ` (${Array.isArray(props[reqKey].type) ? props[reqKey].type.join("|") : props[reqKey].type})` : "";
+      result.errors.push(`Missing required parameter "${reqKey}"${expectedType}`);
+    }
+  }
+
+  for (const [key, val] of Object.entries(args)) {
+    if (val === undefined) continue;
+    if (!propSet.has(key)) {
+      if (propKeys.length > 0 && schema.additionalProperties === false) {
+        result.unknownKeys.push(key);
+        const normKey = normalizeParamKey(key);
+        const closest = propKeys
+          .map((pk) => ({ pk, dist: levenshtein(normKey, normalizeParamKey(pk)) }))
+          .sort((a, b) => a.dist - b.dist)[0];
+        if (closest && closest.dist <= 3) {
+          result.suggestions[key] = closest.pk;
+          result.errors.push(`Unknown parameter "${key}" (did you mean "${closest.pk}"?)`);
+        } else {
+          result.errors.push(`Unknown parameter "${key}"`);
+        }
+      }
+      continue;
+    }
+
+    const propSchema = props[key];
+    if (!propSchema || typeof propSchema !== "object") continue;
+
+    if (propSchema.type) {
+      const allowedTypes = Array.isArray(propSchema.type) ? propSchema.type : [propSchema.type];
+      const matchesType = allowedTypes.some((t) => {
+        if (t === "null") return val === null;
+        if (t === "array") return Array.isArray(val);
+        if (t === "object") return Boolean(val) && typeof val === "object" && !Array.isArray(val);
+        if (t === "integer") return typeof val === "number" && Number.isInteger(val);
+        if (t === "number") return typeof val === "number" && Number.isFinite(val);
+        return typeof val === t;
+      });
+      if (!matchesType) {
+        const actual = val === null ? "null" : Array.isArray(val) ? "array" : typeof val;
+        result.errors.push(`Parameter "${key}" expected ${allowedTypes.join("|")}, got ${actual}`);
+      }
+    }
+
+    if (Array.isArray(propSchema.enum) && propSchema.enum.length > 0 && !propSchema.enum.includes(val)) {
+      const strVal = String(val).toLowerCase();
+      const ciHit = propSchema.enum.find((e) => String(e).toLowerCase() === strVal);
+      if (ciHit !== undefined) {
+        result.suggestions[key] = ciHit;
+      }
+      result.errors.push(`Parameter "${key}" must be one of [${propSchema.enum.join(", ")}] (got ${JSON.stringify(val)})`);
+    }
+  }
+
+  result.valid = result.errors.length === 0;
+  return result;
 }
 
 /**
@@ -400,8 +667,9 @@ export function repairToolArguments(toolName, rawArgs, schema = null) {
     repairs.push("trim:path");
   }
 
-  // 5. Schema-guided type coercion
+  // 5. Schema-guided unknown-parameter fuzzy mapping + type coercion
   if (schemaProps) {
+    fuzzyMapUnknownParams(out, schema, repairs);
     coerceBySchema(out, schema, repairs);
   }
 
@@ -978,10 +1246,13 @@ export class ToolLoopGuard {
       else break;
     }
     if (consecutive >= this.maxConsecutive - 1) {
+      const altHint = name.startsWith("mcp__") || name.startsWith("plugin__")
+        ? "请停止重复相同的外部扩展调用，检查上次返回结果或调整查询参数后再试。"
+        : "请停止重复相同调用，改用其他工具（如 ls/find/grep 定位，或 read 查看最新上下文）或调整参数后再试。";
       return {
         blocked: true,
         count: consecutive + 1,
-        reason: `<tool_recovery_hint>检测到重复调用循环：工具 ${name} 已使用完全相同的参数连续调用 ${consecutive + 1} 次。请停止重复相同调用，改用其他工具（如 ls/find/grep 定位，或 read 查看最新上下文）或调整参数后再试。</tool_recovery_hint>`,
+        reason: `<tool_recovery_hint>检测到重复调用循环：工具 ${name} 已使用完全相同的参数连续调用 ${consecutive + 1} 次。${altHint}</tool_recovery_hint>`,
       };
     }
 
@@ -1047,19 +1318,38 @@ function siblingHint(targetPath, cwd) {
 }
 
 /**
- * Enrich an opaque tool error message with concise, structured recovery hints.
+ * Enrich an opaque tool error message with concise, structured recovery hints
+ * (including schema-driven required/type/enum/fuzzy-key hints and MCP/plugin hints).
  */
-export function enrichToolError({ toolName, args, errorText, cwd, activeTools = [], fileTracker = null } = {}) {
+export function enrichToolError({
+  toolName,
+  args,
+  errorText,
+  cwd,
+  activeTools = [],
+  fileTracker = null,
+  toolSchema = null,
+  toolSchemas = null,
+} = {}) {
   const raw = String(errorText || "");
   if (!raw || raw.includes("<tool_recovery_hint>")) return raw;
 
   const hints = [];
+  const schema =
+    toolSchema ||
+    (toolSchemas instanceof Map
+      ? toolSchemas.get(toolName)
+      : toolSchemas && typeof toolSchemas === "object"
+        ? toolSchemas[toolName]
+        : null);
 
-  // 1. Unknown tool error -> suggest canonical name
+  // 1. Unknown tool error -> suggest canonical name (or ambiguous MCP/plugin candidates)
   const notFoundTool = raw.match(/Tool\s+([^\s]+)\s+not found/i);
   if (notFoundTool && activeTools.length) {
     const resolved = resolveToolName(notFoundTool[1], activeTools);
-    if (resolved.repaired || resolved.suggestion) {
+    if (Array.isArray(resolved.candidates) && resolved.candidates.length > 1) {
+      hints.push(`工具名 "${notFoundTool[1]}" 对应多个扩展工具，请显式使用全名：${resolved.candidates.join(" 或 ")}。`);
+    } else if (resolved.repaired || resolved.suggestion) {
       hints.push(`建议改用已注册工具 "${resolved.repaired ? resolved.name : resolved.suggestion}"。当前可用工具：${activeTools.join(", ")}。`);
     }
   }
@@ -1080,16 +1370,487 @@ export function enrichToolError({ toolName, args, errorText, cwd, activeTools = 
     }
   }
 
-  // 4. Schema validation error -> remind canonical keys
-  if (/validation|required|invalid arguments|must have required property/i.test(raw)) {
-    const known = PER_TOOL_PARAM_ALIASES[toolName];
-    if (known) {
-      hints.push(`工具 ${toolName} 标准参数键：${Object.keys(known).join(", ")}。`);
+  // 4. Schema validation error -> emit structured required/type/enum/fuzzy-key guidance
+  if (/validation|required|invalid arguments|must have required property|additional properties|must be|expected/i.test(raw)) {
+    if (schema && typeof schema === "object") {
+      const validation = validateToolArguments(toolName, args, schema);
+      if (!validation.valid && validation.errors.length) {
+        hints.push(`参数校验详情：${validation.errors.slice(0, 4).join("；")}。`);
+      }
+      const props = schema.properties && typeof schema.properties === "object" ? schema.properties : {};
+      const req = Array.isArray(schema.required) ? schema.required : [];
+      const propSummary = Object.keys(props)
+        .sort()
+        .slice(0, 12)
+        .map((k) => {
+          const p = props[k] || {};
+          const t = Array.isArray(p.type) ? p.type.join("|") : (p.type || "any");
+          const enumPart = Array.isArray(p.enum) && p.enum.length ? `=${p.enum.slice(0, 6).join("|")}` : "";
+          const star = req.includes(k) ? "*" : "";
+          return `${k}${star}:${t}${enumPart}`;
+        });
+      if (propSummary.length) {
+        hints.push(`工具 ${toolName} Schema 参数（*必填）：${propSummary.join(", ")}。`);
+      }
+    } else {
+      const known = PER_TOOL_PARAM_ALIASES[toolName];
+      if (known) {
+        hints.push(`工具 ${toolName} 标准参数键：${Object.keys(known).join(", ")}。`);
+      }
     }
+  }
+
+  // 5. MCP / Plugin specific recovery guidance
+  if (String(toolName || "").startsWith("mcp__")) {
+    if (/disconnected|not connected|timed out|timeout|ECONNREFUSED/i.test(raw)) {
+      hints.push("该 MCP 服务暂时不可用或超时，请勿盲目重复调用，可告知用户检查 MCP 服务状态或改用本地工具。");
+    }
+  } else if (/lacks required permission|PluginPermissionError/i.test(raw)) {
+    hints.push("插件缺少清单声明权限，请在插件的 fusion-plugin.json 的 permissions 字段中补充声明后重载。");
   }
 
   if (!hints.length) return raw;
   return `${raw}\n\n<tool_recovery_hint>${hints.join(" ")}</tool_recovery_hint>`;
+}
+
+/* ========================================================================= *
+ * 5.5. Read-Only / Idempotent Classification & KV-Cache Schema Normalization
+ * ========================================================================= */
+
+const KNOWN_READ_ONLY_TOOLS = new Set([
+  "read",
+  "grep",
+  "find",
+  "ls",
+  "room_list_members",
+  "room_file_list",
+  "room_file_read",
+  "room_evidence_status",
+  "skill_list",
+  "skill_invoke",
+  "browser_snapshot",
+  "browser_screenshot",
+  "computer_list_windows",
+  "computer_screenshot",
+  "computer_wait",
+]);
+
+const KNOWN_MUTATING_TOOLS = new Set([
+  "write",
+  "edit",
+  "bash",
+  "powershell",
+  "room_assign_task",
+  "room_grant_permission",
+  "room_revoke_permission",
+  "room_set_context_policy",
+  "room_set_topic",
+  "room_create_subgroup",
+  "room_file_save",
+  "room_file_move",
+]);
+
+/**
+ * Classify a tool's side-effect safety and parallel execution eligibility.
+ * Respects MCP `annotations` (`readOnlyHint`, `idempotentHint`, `destructiveHint`)
+ * and plugin/custom `metadata`.
+ *
+ * @param {string} toolName
+ * @param {object|null} [toolDef]
+ * @returns {{ readOnly: boolean, idempotent: boolean, parallelSafe: boolean, category: string }}
+ */
+export function classifyToolSafety(toolName, toolDef = null) {
+  const name = String(toolName || toolDef?.name || "").trim();
+  const meta = toolDef?.metadata || {};
+  const ann = toolDef?.annotations || {};
+
+  let category = "unknown";
+  if (name.startsWith("mcp__") || meta.source === "mcp") category = "mcp";
+  else if (name.startsWith("plugin__") || meta.source === "plugin") category = "plugin";
+  else if (name.startsWith("room_") || name.startsWith("skill_") || name === "memory") category = "room";
+  else if (name.startsWith("browser_")) category = "browser";
+  else if (name.startsWith("computer_")) category = "computer";
+  else if (name === "bash" || name === "powershell") category = "exec";
+  else if (name === "write" || name === "edit") category = "write";
+  else if (KNOWN_READ_ONLY_TOOLS.has(name)) category = "read";
+
+  // Explicit metadata / MCP annotations win
+  if (meta.readOnly === true || ann.readOnlyHint === true) {
+    const safe = meta.isConcurrencySafe !== false && meta.parallelSafe !== false;
+    return { readOnly: true, idempotent: true, parallelSafe: safe, isConcurrencySafe: safe, category };
+  }
+  if (ann.destructiveHint === true) {
+    return { readOnly: false, idempotent: false, parallelSafe: false, isConcurrencySafe: false, category };
+  }
+  if (meta.idempotent === true || ann.idempotentHint === true) {
+    const safe = Boolean(meta.isConcurrencySafe ?? meta.parallelSafe ?? true);
+    return { readOnly: false, idempotent: true, parallelSafe: safe, isConcurrencySafe: safe, category };
+  }
+
+  if (KNOWN_READ_ONLY_TOOLS.has(name)) {
+    return { readOnly: true, idempotent: true, parallelSafe: true, isConcurrencySafe: true, category };
+  }
+  if (KNOWN_MUTATING_TOOLS.has(name)) {
+    return { readOnly: false, idempotent: false, parallelSafe: false, isConcurrencySafe: false, category };
+  }
+
+  // Conservative default for unknown / unannotated external tools
+  return { readOnly: false, idempotent: false, parallelSafe: false, isConcurrencySafe: false, category };
+}
+
+/** True if the tool is classified as strictly read-only. */
+export function isReadOnlyTool(toolName, toolDef = null) {
+  return classifyToolSafety(toolName, toolDef).readOnly;
+}
+
+/** True if multiple calls to the tool can safely run in parallel. */
+export function isParallelSafeTool(toolName, toolDef = null) {
+  return classifyToolSafety(toolName, toolDef).parallelSafe;
+}
+
+/** Alias matching agentharness/dsh naming for parallel read-only batching. */
+export function isConcurrencySafeTool(toolName, toolDef = null) {
+  return classifyToolSafety(toolName, toolDef).isConcurrencySafe;
+}
+
+/**
+ * Partition an ordered list of tool calls into execution batches:
+ * consecutive concurrency-safe calls are grouped into `{ parallel: true, calls }`,
+ * while any mutating / stateful call becomes a serial `{ parallel: false, calls: [call] }` barrier.
+ *
+ * @param {Array<{ name?: string, toolName?: string, id?: string, arguments?: any }>} toolCalls
+ * @param {Map<string, object>|Record<string, object>|null} [toolRegistry]
+ * @returns {Array<{ parallel: boolean, calls: object[] }>}
+ */
+export function partitionToolCallsForBatching(toolCalls = [], toolRegistry = null) {
+  if (!Array.isArray(toolCalls) || !toolCalls.length) return [];
+  const lookupTool = (name) => {
+    if (!toolRegistry || !name) return null;
+    if (toolRegistry instanceof Map) return toolRegistry.get(name) || null;
+    if (Array.isArray(toolRegistry)) return toolRegistry.find((t) => t?.name === name) || null;
+    return toolRegistry[name] || null;
+  };
+
+  const batches = [];
+  for (const call of toolCalls) {
+    const name = String(call?.name || call?.toolName || "");
+    const safe = isConcurrencySafeTool(name, lookupTool(name));
+    const prev = batches[batches.length - 1];
+    if (safe && prev && prev.parallel) {
+      prev.calls.push(call);
+    } else {
+      batches.push({ parallel: safe, calls: [call] });
+    }
+  }
+  return batches;
+}
+
+/* ========================================================================= *
+ * 5.6. Windows DOS Reserved Name & NTFS ADS Path Guard
+ * ========================================================================= */
+
+const DOS_RESERVED_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+
+/**
+ * Guard against Windows filesystem hazards (DOS reserved device names like CON/NUL/COM1,
+ * NTFS Alternate Data Streams like `file.txt:secret`, null bytes, and invalid trailing dots/spaces).
+ *
+ * @param {string} targetPath
+ * @returns {{ safe: boolean, code: string|null, reason: string|null }}
+ */
+export function validateSafeWindowsPath(targetPath) {
+  const raw = String(targetPath ?? "");
+  if (!raw) return { safe: true, code: null, reason: null };
+
+  if (raw.includes("\0")) {
+    return { safe: false, code: "NULL_BYTE", reason: `非法路径：包含空字节（NUL）` };
+  }
+
+  // Strip optional leading drive letter (`D:` / `C:`) or extended prefix (`\\?\D:`) before checking colons
+  let rest = raw.replace(/^\\\\[?.]\\[a-zA-Z]:/, "").replace(/^[a-zA-Z]:/, "");
+  if (rest.includes(":")) {
+    return {
+      safe: false,
+      code: "NTFS_ADS",
+      reason: `安全拦截：路径 "${raw}" 包含 NTFS 备用数据流（ADS 冒号语法），禁止读写。`,
+    };
+  }
+
+  const segments = rest.split(/[\\/]+/).filter(Boolean);
+  for (const seg of segments) {
+    if (seg === "." || seg === "..") continue;
+    if (DOS_RESERVED_RE.test(seg)) {
+      return {
+        safe: false,
+        code: "DOS_RESERVED",
+        reason: `安全拦截：路径段 "${seg}" 命中 Windows DOS 保留设备名（CON/PRN/AUX/NUL/COM1-9/LPT1-9），禁止访问。`,
+      };
+    }
+    if (/[. ]+$/.test(seg)) {
+      return {
+        safe: false,
+        code: "INVALID_SEGMENT",
+        reason: `安全拦截：路径段 "${seg}" 以点号或空格结尾（Windows 路径规范化绕过风险），禁止访问。`,
+      };
+    }
+  }
+
+  return { safe: true, code: null, reason: null };
+}
+
+/* ========================================================================= *
+ * 5.7. Self-Healing `<tool_use_error>` Wrapping & Orphan `tool_use` Backfill
+ * ========================================================================= */
+
+/**
+ * Wrap any thrown tool/MCP/plugin error into a non-crashing, model-readable
+ * `<tool_use_error>` result payload with enriched recovery hints.
+ */
+export function wrapToolUseError(err, opts = {}) {
+  const rawMsg = err instanceof Error ? err.message : String(err ?? "Unknown tool error");
+  const enriched = enrichToolError({
+    toolName: opts.toolName,
+    args: opts.args,
+    errorText: rawMsg,
+    cwd: opts.cwd,
+    activeTools: opts.activeTools || [],
+    fileTracker: opts.fileTracker || null,
+    toolSchema: opts.toolSchema || null,
+    toolSchemas: opts.toolSchemas || null,
+  });
+  const body = enriched.includes("<tool_use_error>")
+    ? enriched
+    : `<tool_use_error>${enriched}</tool_use_error>`;
+  return {
+    content: [{ type: "text", text: body }],
+    isError: true,
+    details: {
+      tool: opts.toolName || null,
+      error: rawMsg,
+      selfHealed: true,
+    },
+  };
+}
+
+/**
+ * Execute a tool with self-healing error capture so a failing tool/MCP/plugin
+ * call NEVER crashes the agent turn loop.
+ */
+export async function safeExecuteTool(tool, toolCallId, args, ctx = {}, opts = {}) {
+  try {
+    return await tool.execute(toolCallId, args, ctx?.signal, ctx?.onUpdate, ctx);
+  } catch (err) {
+    return wrapToolUseError(err, {
+      toolName: tool?.name || opts.toolName,
+      args,
+      toolSchema: tool?.parameters || tool?.input_schema || opts.toolSchema,
+      cwd: opts.cwd,
+      activeTools: opts.activeTools,
+      fileTracker: opts.fileTracker,
+    });
+  }
+}
+
+/** Extract `{ id, name }` tool-call descriptors from an assistant message (OpenAI, Anthropic, or pi format). */
+function extractAssistantToolCalls(msg) {
+  if (!msg || typeof msg !== "object" || msg.role !== "assistant") return [];
+  const calls = [];
+  if (Array.isArray(msg.tool_calls)) {
+    for (const tc of msg.tool_calls) {
+      if (tc?.id) calls.push({ id: String(tc.id), name: String(tc.function?.name || tc.name || "tool"), style: "openai" });
+    }
+  }
+  if (Array.isArray(msg.content)) {
+    for (const blk of msg.content) {
+      if (!blk || typeof blk !== "object") continue;
+      if ((blk.type === "tool_use" || blk.type === "toolCall") && blk.id) {
+        calls.push({ id: String(blk.id), name: String(blk.name || "tool"), style: blk.type === "toolCall" ? "pi" : "anthropic" });
+      }
+    }
+  }
+  return calls;
+}
+
+/** Collect tool_call_id / tool_use_id / toolCallId values already satisfied in subsequent messages. */
+function collectAnsweredToolCallIds(messages, startIndex) {
+  const answered = new Set();
+  for (let i = startIndex; i < messages.length; i += 1) {
+    const m = messages[i];
+    if (!m || typeof m !== "object") continue;
+    if (m.role === "assistant") break; // next assistant turn closes the window
+    if (m.role === "tool" && m.tool_call_id) answered.add(String(m.tool_call_id));
+    if (m.role === "toolResult" && (m.toolCallId || m.tool_call_id)) {
+      answered.add(String(m.toolCallId || m.tool_call_id));
+    }
+    if (Array.isArray(m.content)) {
+      for (const blk of m.content) {
+        if (blk && typeof blk === "object" && blk.type === "tool_result" && blk.tool_use_id) {
+          answered.add(String(blk.tool_use_id));
+        }
+      }
+    }
+  }
+  return answered;
+}
+
+/**
+ * Scan conversation history and synthesize missing `<tool_use_error>` tool results
+ * for any orphaned `tool_use` / `toolCall` / `tool_calls` blocks (e.g. after an abort,
+ * crash, or timeout) so LLM APIs never reject the next turn with HTTP 400.
+ *
+ * Pure function: returns a new array without mutating the input array.
+ *
+ * @param {object[]} messages
+ * @param {{ placeholderText?: string }} [opts]
+ * @returns {{ messages: object[], backfilledCount: number, orphanIds: string[] }}
+ */
+export function backfillOrphanToolUses(messages = [], opts = {}) {
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return { messages: Array.isArray(messages) ? [...messages] : [], backfilledCount: 0, orphanIds: [] };
+  }
+  const placeholder =
+    opts.placeholderText ||
+    "<tool_use_error>Tool call was interrupted or timed out before returning a result.</tool_use_error>";
+
+  const out = [];
+  const orphanIds = [];
+
+  for (let i = 0; i < messages.length; i += 1) {
+    const msg = messages[i];
+    out.push(msg);
+    const calls = extractAssistantToolCalls(msg);
+    if (!calls.length) continue;
+
+    const answered = collectAnsweredToolCallIds(messages, i + 1);
+    const missing = calls.filter((c) => !answered.has(c.id));
+    if (!missing.length) continue;
+
+    // Group Anthropic tool_result blocks into a single user message; emit individual tool/toolResult messages for OpenAI/pi
+    const anthropicBlocks = [];
+    for (const c of missing) {
+      orphanIds.push(c.id);
+      if (c.style === "openai") {
+        out.push({
+          role: "tool",
+          tool_call_id: c.id,
+          name: c.name,
+          content: placeholder,
+        });
+      } else if (c.style === "pi") {
+        out.push({
+          role: "toolResult",
+          toolCallId: c.id,
+          toolName: c.name,
+          isError: true,
+          content: [{ type: "text", text: placeholder }],
+        });
+      } else {
+        anthropicBlocks.push({
+          type: "tool_result",
+          tool_use_id: c.id,
+          is_error: true,
+          content: placeholder,
+        });
+      }
+    }
+    if (anthropicBlocks.length) {
+      out.push({ role: "user", content: anthropicBlocks });
+    }
+  }
+
+  return {
+    messages: out,
+    backfilledCount: orphanIds.length,
+    orphanIds,
+  };
+}
+
+const VOLATILE_SCHEMA_KEYS = new Set(["$schema", "$id", "$comment", "examples"]);
+
+/** Compact redundant whitespace inside descriptions without altering meaning. */
+function compactDescription(text) {
+  if (typeof text !== "string") return "";
+  return text.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").replace(/[ \t]{2,}/g, " ").trim();
+}
+
+function cleanSchemaNode(node) {
+  if (node === null || node === undefined || typeof node !== "object") return node;
+  if (Array.isArray(node)) return node.map((item) => cleanSchemaNode(item));
+  const out = {};
+  for (const key of Object.keys(node).sort()) {
+    if (VOLATILE_SCHEMA_KEYS.has(key) || node[key] === undefined) continue;
+    if (key === "description" && typeof node[key] === "string") {
+      const compact = compactDescription(node[key]);
+      if (compact) out[key] = compact;
+      continue;
+    }
+    if (key === "required" && Array.isArray(node[key])) {
+      out[key] = [...new Set(node[key].map(String))].sort();
+      continue;
+    }
+    out[key] = cleanSchemaNode(node[key]);
+  }
+  return out;
+}
+
+/**
+ * Deterministically normalize a tool JSON Schema for maximum LLM KV-cache hit rate:
+ *   - strips volatile keys (`$schema`, `$id`, `$comment`, `examples`)
+ *   - compacts descriptions
+ *   - ensures root `{ type: "object", properties: {} }`
+ *   - sorts `required` and recursively sorts every object key
+ */
+export function normalizeToolSchema(schema) {
+  const base = schema && typeof schema === "object" && !Array.isArray(schema) ? cleanSchemaNode(schema) : {};
+  if (!base.type) base.type = "object";
+  if (base.type === "object" && (!base.properties || typeof base.properties !== "object")) {
+    base.properties = {};
+  }
+  return sortKeysDeep(base);
+}
+
+/**
+ * Normalize a single pi/MCP/plugin tool definition deterministically while
+ * preserving runtime functions (`execute`, `prepareArguments`) and attaching safety metadata.
+ */
+export function normalizeToolDefinition(tool) {
+  if (!tool || typeof tool !== "object") return tool;
+  const safety = classifyToolSafety(tool.name, tool);
+  const next = {
+    ...tool,
+    ...(typeof tool.description === "string" ? { description: compactDescription(tool.description) } : {}),
+    ...(tool.parameters ? { parameters: normalizeToolSchema(tool.parameters) } : {}),
+    ...(tool.input_schema ? { input_schema: normalizeToolSchema(tool.input_schema) } : {}),
+    metadata: {
+      ...(tool.metadata && typeof tool.metadata === "object" ? tool.metadata : {}),
+      readOnly: safety.readOnly,
+      idempotent: safety.idempotent,
+      parallelSafe: safety.parallelSafe,
+      isConcurrencySafe: safety.isConcurrencySafe,
+      category: safety.category,
+    },
+  };
+  return next;
+}
+
+/**
+ * Canonically sort and normalize a list of tool definitions by `name`
+ * so prompt prefixes stay 100% byte-identical across turns and restarts.
+ */
+export function normalizeToolDefinitions(tools) {
+  if (!Array.isArray(tools)) return [];
+  return tools
+    .map((tool, index) => ({
+      name: String(tool?.name || tool?.function?.name || ""),
+      index,
+      tool: normalizeToolDefinition(tool),
+    }))
+    .sort((a, b) => {
+      if (a.name < b.name) return -1;
+      if (a.name > b.name) return 1;
+      return a.index - b.index;
+    })
+    .map((entry) => entry.tool);
 }
 
 /* ========================================================================= *
@@ -1148,6 +1909,12 @@ export function enhanceSessionToolAccuracy(session, opts = {}) {
       if (repaired.repaired) {
         log.debug(`[tool-repair] ${toolName} args repaired: ${repaired.repairs.join(", ")}`);
         report({ type: "arg_repaired", tool: toolName, repairs: repaired.repairs });
+      }
+      if (schema) {
+        const check = validateToolArguments(toolName, repaired.args, schema);
+        if (!check.valid) {
+          report({ type: "validation_warning", tool: toolName, errors: check.errors });
+        }
       }
       return origPrepare ? origPrepare(repaired.args) : repaired.args;
     };
@@ -1334,6 +2101,12 @@ export function createToolAccuracyExtension(options = {}) {
 
       // Enrich error result text with structured recovery hints
       const activeTools = typeof options.getActiveTools === "function" ? options.getActiveTools() : [];
+      const toolSchema =
+        typeof options.getToolSchema === "function"
+          ? options.getToolSchema(toolName)
+          : options.toolSchemas instanceof Map
+            ? options.toolSchemas.get(toolName)
+            : options.toolSchemas?.[toolName] || null;
       const currentText = toolResultText(event.content);
       const enriched = enrichToolError({
         toolName,
@@ -1342,6 +2115,7 @@ export function createToolAccuracyExtension(options = {}) {
         cwd,
         activeTools,
         fileTracker,
+        toolSchema,
       });
       if (enriched && enriched !== currentText) {
         const content = Array.isArray(event.content) ? [...event.content] : [];

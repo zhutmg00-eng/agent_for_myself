@@ -15,6 +15,7 @@
 import path from "node:path";
 import { createBrowserTools } from "../automation/browser.js";
 import { createComputerTools } from "../automation/computer.js";
+import { normalizeToolDefinitions } from "../engine/tool_accuracy.js";
 
 const ok = (text, details = {}) => ({
   content: [{ type: "text", text: String(text) }],
@@ -520,10 +521,26 @@ function evidenceTools({ room }) {
 
 /**
  * @param {{room:object, botId:string, permissions?:object, fileSpace:object, skills?:object,
- *          memory?:object, telemetry?:object, automation?:{browser?:object, computer?:object}}} ctx
+ *          memory?:object, telemetry?:object, automation?:{browser?:object, computer?:object},
+ *          mcpManager?:object, pluginManager?:object, allowedMcpServers?:string[]|null,
+ *          allowedPlugins?:string[]|null, readOnly?:boolean}} ctx
  * @returns {Array<object>} pi ToolDefinition[]
  */
-export function createRoomTools({ room, botId, permissions, fileSpace, skills, memory, telemetry, automation } = {}) {
+export function createRoomTools({
+  room,
+  botId,
+  permissions,
+  fileSpace,
+  skills,
+  memory,
+  telemetry,
+  automation,
+  mcpManager,
+  pluginManager,
+  allowedMcpServers = null,
+  allowedPlugins = null,
+  readOnly = false,
+} = {}) {
   if (!room) throw new Error("createRoomTools requires a room");
   if (!botId) throw new Error("createRoomTools requires botId");
   const perms = permissions || {};
@@ -582,6 +599,27 @@ export function createRoomTools({ room, botId, permissions, fileSpace, skills, m
         canUse: () => Boolean(room.permissionsOf?.(botId)?.can_use_computer),
       }),
     );
+  }
+
+  // Optional MCP & Plugin custom tools (deterministic sorted order, respects readOnly & permissions)
+  const mcpMgr = mcpManager || room.mcpManager || null;
+  if (mcpMgr && typeof mcpMgr.getCustomTools === "function" && (perms.can_use_mcp || mcpManager)) {
+    const mcpTools = mcpMgr.getCustomTools({
+      botId,
+      allowedServers: allowedMcpServers ?? perms.allowed_mcp_servers ?? null,
+      readOnly: Boolean(readOnly),
+    });
+    tools.push(...normalizeToolDefinitions(mcpTools));
+  }
+
+  const plugMgr = pluginManager || room.pluginManager || null;
+  if (plugMgr && typeof plugMgr.getCustomTools === "function" && (perms.can_use_plugins || pluginManager)) {
+    const plugTools = plugMgr.getCustomTools({
+      botId,
+      allowedPlugins: allowedPlugins ?? perms.allowed_plugins ?? null,
+      readOnly: Boolean(readOnly),
+    });
+    tools.push(...normalizeToolDefinitions(plugTools));
   }
 
   return tools;

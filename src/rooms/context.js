@@ -232,6 +232,7 @@ class RoomContext {
   _fileLines() {
     return this._files()
       .slice(-FILE_LIMIT)
+      .sort((a, b) => String(a.file_id || "").localeCompare(String(b.file_id || "")))
       .map((f) => `- file_id ${f.file_id}：${baseName(f.path) || f.path || "（未命名）"}`);
   }
 

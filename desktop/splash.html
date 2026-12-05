@@ -4,64 +4,186 @@
 <meta charset="utf-8">
 <title>AgentFusion</title>
 <style>
-  :root { color-scheme: light; }
-  html, body { height: 100%; margin: 0; background: #f8f9fb; color: #0f172a;
-    font-family: "Plus Jakarta Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif;
-    -webkit-user-select: none; user-select: none; }
-  .wrap { height: 100%; display: grid; place-items: center; -webkit-app-region: drag; }
-  .box { text-align: center; transform: translateY(-10px); width: 320px; }
-  .mark { width: 52px; height: 52px; margin: 0 auto 18px; color: #0f172a;
-    display: grid; place-items: center; border-radius: 14px;
-    background: #ffffff; border: 1px solid rgba(15, 23, 42, 0.08);
-    box-shadow: 0 8px 24px -8px rgba(15, 23, 42, 0.12); }
-  .mark svg { width: 30px; height: 30px; }
-  h1 { font-size: 17px; font-weight: 600; margin: 0 0 6px; letter-spacing: -.015em; }
-  p { font-size: 12px; color: #64748b; margin: 0; min-height: 17px; }
-  .dots { display: inline-flex; gap: 4px; margin-left: 7px; vertical-align: 2px; }
-  .dots i { width: 4px; height: 4px; border-radius: 50%; background: #2563eb; animation: d 1.1s infinite; }
-  .dots i:nth-child(2) { animation-delay: .15s; }
-  .dots i:nth-child(3) { animation-delay: .3s; }
-  @keyframes d { 0%, 60%, 100% { transform: translateY(0); opacity: .35; } 30% { transform: translateY(-3px); opacity: 1; } }
-  .bar { margin: 18px auto 0; width: 152px; height: 2px; border-radius: 2px; background: rgba(15, 23, 42, .08); overflow: hidden; }
-  .bar i { display: block; height: 100%; width: 38%; border-radius: 2px; background: #2563eb;
-    animation: slide 1.5s ease-in-out infinite; }
-  @keyframes slide { 0% { transform: translateX(-110%); } 100% { transform: translateX(300%); } }
-  .foot { position: fixed; left: 0; right: 0; bottom: 18px; text-align: center;
-    font-size: 11px; color: #94a3b8; letter-spacing: .01em; }
-  .err { color: #dc2626; }
+  :root {
+    color-scheme: light dark;
+    --sp-bg: #f9fafc;
+    --sp-card: #ffffff;
+    --sp-text: #0f172a;
+    --sp-sub: #64748b;
+    --sp-muted: #94a3b8;
+    --sp-line: rgba(15, 23, 42, 0.09);
+    --sp-accent: #2563eb;
+    --sp-accent-soft: rgba(37, 99, 235, 0.14);
+    --sp-shadow: 0 14px 36px -10px rgba(15, 23, 42, 0.14), 0 2px 8px -2px rgba(15, 23, 42, 0.06);
+    --sp-track: rgba(15, 23, 42, 0.08);
+    --sp-err: #dc2626;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --sp-bg: #0d1016;
+      --sp-card: #171c27;
+      --sp-text: #f1f5f9;
+      --sp-sub: #94a3b8;
+      --sp-muted: #64748b;
+      --sp-line: rgba(241, 245, 249, 0.10);
+      --sp-accent: #60a5fa;
+      --sp-accent-soft: rgba(96, 165, 250, 0.18);
+      --sp-shadow: 0 20px 44px -10px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
+      --sp-track: rgba(241, 245, 249, 0.10);
+      --sp-err: #f87171;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    height: 100%;
+    margin: 0;
+    background: var(--sp-bg);
+    color: var(--sp-text);
+    font-family: "Geist", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -webkit-user-select: none;
+    user-select: none;
+    overflow: hidden;
+  }
+  .wrap {
+    height: 100%;
+    display: grid;
+    place-items: center;
+    -webkit-app-region: drag;
+    background: radial-gradient(circle at 50% 38%, var(--sp-accent-soft), transparent 58%);
+  }
+  .box {
+    text-align: center;
+    transform: translateY(-8px);
+    width: 340px;
+    padding: 0 16px;
+  }
+  .mark-halo {
+    width: 68px;
+    height: 68px;
+    margin: 0 auto 20px;
+    padding: 6px;
+    border-radius: 20px;
+    background: var(--sp-card);
+    border: 1px solid var(--sp-line);
+    box-shadow: var(--sp-shadow);
+    display: grid;
+    place-items: center;
+  }
+  .mark {
+    width: 54px;
+    height: 54px;
+    border-radius: 14px;
+    display: grid;
+    place-items: center;
+    background: var(--sp-accent-soft);
+    color: var(--sp-text);
+  }
+  .mark svg { width: 32px; height: 32px; }
+  h1 {
+    font-size: 19px;
+    font-weight: 700;
+    margin: 0 0 6px;
+    letter-spacing: -0.025em;
+  }
+  .subtitle {
+    font-size: 12px;
+    color: var(--sp-sub);
+    margin: 0 0 18px;
+    min-height: 18px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+  .dots { display: inline-flex; gap: 3.5px; align-items: center; }
+  .dots i {
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--sp-accent);
+    animation: sp-dot 1.2s ease-in-out infinite;
+  }
+  .dots i:nth-child(2) { animation-delay: 0.16s; }
+  .dots i:nth-child(3) { animation-delay: 0.32s; }
+  @keyframes sp-dot {
+    0%, 60%, 100% { transform: translateY(0); opacity: 0.32; }
+    30% { transform: translateY(-3px); opacity: 1; }
+  }
+  .bar {
+    margin: 0 auto;
+    width: 176px;
+    height: 3px;
+    border-radius: 99px;
+    background: var(--sp-track);
+    overflow: hidden;
+  }
+  .bar i {
+    display: block;
+    height: 100%;
+    width: 42%;
+    border-radius: 99px;
+    background: var(--sp-accent);
+    animation: sp-slide 1.45s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  }
+  @keyframes sp-slide {
+    0% { transform: translateX(-110%); }
+    100% { transform: translateX(270%); }
+  }
+  .foot {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 20px;
+    text-align: center;
+    font-size: 11px;
+    color: var(--sp-muted);
+    letter-spacing: 0.015em;
+  }
+  .err { color: var(--sp-err); }
+  @media (prefers-reduced-motion: reduce) {
+    .dots i, .bar i { animation: none; }
+  }
 </style>
 </head>
 <body>
   <div class="wrap">
     <div class="box">
-      <div class="mark">
-        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M12 4.5 5.4 16.8h13.2L12 4.5Z" stroke="#0f172a" stroke-width="1.5" stroke-linejoin="round" opacity="0.4"/>
-          <circle cx="12" cy="5" r="2.2" fill="#0f172a"/>
-          <circle cx="5.8" cy="16.6" r="2" fill="#0f172a" opacity="0.82"/>
-          <circle cx="18.2" cy="16.6" r="2" fill="#0f172a" opacity="0.82"/>
-          <circle cx="12" cy="12.6" r="1.9" fill="#2563eb"/>
-        </svg>
+      <div class="mark-halo">
+        <div class="mark">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M12 4.5 5.4 16.8h13.2L12 4.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" opacity="0.45"/>
+            <circle cx="12" cy="5" r="2.2" fill="currentColor"/>
+            <circle cx="5.8" cy="16.6" r="2" fill="currentColor" opacity="0.82"/>
+            <circle cx="18.2" cy="16.6" r="2" fill="currentColor" opacity="0.82"/>
+            <circle cx="12" cy="12.6" r="2" fill="var(--sp-accent)"/>
+          </svg>
+        </div>
       </div>
       <h1>AgentFusion</h1>
-      <p id="status">正在启动本地运行时<span class="dots"><i></i><i></i><i></i></span></p>
+      <p id="status" class="subtitle">正在启动本地运行时<span class="dots"><i></i><i></i><i></i></span></p>
       <div class="bar"><i></i></div>
     </div>
   </div>
-  <div class="foot">群聊智能体工作台 · pi 内核</div>
+  <div class="foot">群聊智能体工作台 · pi 内核 · 数据隔离运行</div>
 <script>
   window.__splashStatus = function (text) {
-    var el = document.getElementById('status');
+    var el = document.getElementById("status");
     if (!el) return;
-    el.innerHTML = String(text || '') + '<span class="dots"><i></i><i></i><i></i></span>';
+    el.className = "subtitle";
+    el.textContent = String(text || "");
+    var dots = document.createElement("span");
+    dots.className = "dots";
+    dots.innerHTML = "<i></i><i></i><i></i>";
+    el.appendChild(dots);
   };
   window.__splashError = function (text) {
-    var el = document.getElementById('status');
+    var el = document.getElementById("status");
     if (!el) return;
-    el.className = 'err';
-    el.textContent = String(text || '启动失败');
-    var bar = document.querySelector('.bar');
-    if (bar) bar.style.display = 'none';
+    el.className = "subtitle err";
+    el.textContent = String(text || "启动失败");
+    var bar = document.querySelector(".bar");
+    if (bar) bar.style.display = "none";
   };
 </script>
 </body>

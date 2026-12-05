@@ -2,14 +2,17 @@
  * Real-time System & Token Performance Monitor.
  *
  * Tracks host/process memory utilization (%), Node RSS/Heap, CPU load, and
- * real-time LLM token processing speed (TPS, tokens/sec) + TTFT (ms) in an
+ * real-time LLM token processing speed (TPS, tokens/sec) + TTFT (ms) +
+ * DeepSeek/OpenAI/Anthropic KV-cache telemetry & prefix-break diagnostics in an
  * in-memory ring buffer exposed via GET /api/perf for the Recharts monitor UI.
  */
 import os from "node:os";
+import { extractUsageCacheStats } from "./engine/cache_optimizer.js";
 
 const DEFAULT_INTERVAL_MS = 2000;
 const DEFAULT_HISTORY_SIZE = 60;
 const ROLLING_WINDOW_MS = 10_000;
+const DEFAULT_CACHE_HIT_PRICE_RATIO = 0.1; // DeepSeek ~90% discount on cached tokens
 
 function pad2(n) {
   return String(n).padStart(2, "0");
@@ -54,14 +57,21 @@ export class PerfMonitor {
     this.lastTurnAt = 0;
     this.lastTtftMs = 0;
 
-    // Prompt Cache & Tool Calling Accuracy telemetry (dsh + OpenCode optimization layer)
+    // Prompt Cache & Tool Calling Accuracy telemetry (dsh + Hermes + OpenCode optimization layer)
     this.cacheReadTokens = 0;
+    this.cacheMissTokens = 0;
     this.cacheWriteTokens = 0;
     this.promptInputTokens = 0;
+    this.totalPromptTokens = 0;
     this.prefixRequests = 0;
     this.prefixStable = 0;
     this.prefixBusts = 0;
+    this.prefixBreaks = 0;
     this.lastBustReason = null;
+    this.lastPrefixBreak = null;
+    this.lastSimulatedHitRatePct = 0;
+    this._simulatedHitSum = 0;
+    this._simulatedHitCount = 0;
 
     this.toolCallsTotal = 0;
     this.toolCallsOk = 0;
@@ -123,22 +133,32 @@ export class PerfMonitor {
 
   /**
    * Record a completed assistant turn's authoritative telemetry.
-   * @param {{ tps?: number, ttft_ms?: number, input_tokens?: number, output_tokens?: number, bot_id?: string }} info
+   * Accepts pi-normalized OR raw DeepSeek/OpenAI/Anthropic usage fields cleanly with zero double-counting.
    */
   recordTurnTelemetry(info = {}) {
     const ts = this._now();
     const tps = Number(info.tps || 0);
     const ttftMs = Number(info.ttft_ms || 0);
-    const inputTokens = Math.max(0, Number(info.input_tokens || 0));
-    const outputTokens = Math.max(0, Number(info.output_tokens || 0));
-    const cacheRead = Math.max(0, Number(info.cache_read_tokens ?? info.cache_read ?? 0));
-    const cacheWrite = Math.max(0, Number(info.cache_write_tokens ?? info.cache_write ?? 0));
+
+    const usageSource = info.usage && typeof info.usage === "object"
+      ? { ...info, ...info.usage }
+      : info;
+    const stats = extractUsageCacheStats(usageSource);
+
+    const inputTokens = stats.inputTokens;
+    const outputTokens = stats.outputTokens;
+    const cacheRead = stats.cacheHitTokens;
+    const cacheMiss = stats.cacheMissTokens;
+    const cacheWrite = stats.cacheWriteTokens;
+    const turnPromptTotal = stats.totalPromptTokens;
 
     this.totalTurns += 1;
-    this.totalTokens += inputTokens + outputTokens + cacheRead + cacheWrite;
+    this.totalTokens += turnPromptTotal + outputTokens;
     this.promptInputTokens += inputTokens;
     this.cacheReadTokens += cacheRead;
+    this.cacheMissTokens += cacheMiss;
     this.cacheWriteTokens += cacheWrite;
+    this.totalPromptTokens += turnPromptTotal;
 
     if (tps > 0) {
       this.lastTurnTps = round1(tps);
@@ -149,8 +169,7 @@ export class PerfMonitor {
       this.lastTtftMs = Math.round(ttftMs);
     }
 
-    const turnPromptTotal = inputTokens + cacheRead + cacheWrite;
-    const cacheHitPct = turnPromptTotal > 0 ? round1((cacheRead / turnPromptTotal) * 100) : 0;
+    const cacheHitPct = stats.hitRatePct;
 
     this._recentTurns.push({
       ts,
@@ -159,8 +178,13 @@ export class PerfMonitor {
       input_tokens: inputTokens,
       output_tokens: outputTokens,
       cache_read_tokens: cacheRead,
+      cache_hit_tokens: cacheRead,
+      cache_miss_tokens: cacheMiss,
       cache_write_tokens: cacheWrite,
+      total_prompt_tokens: turnPromptTotal,
       cache_hit_pct: cacheHitPct,
+      estimated_cost_savings_pct: stats.estimatedCostSavingsPct,
+      usage_protocol: stats.protocol,
       bot_id: info.bot_id ? String(info.bot_id) : null,
     });
     if (this._recentTurns.length > 20) {
@@ -168,7 +192,7 @@ export class PerfMonitor {
     }
   }
 
-  /** Record one provider-request prefix stability check from CacheOptimizer. */
+  /** Record one provider-request prefix stability check from CacheOptimizer / PrefixCacheTracker. */
   recordCacheCheck(info = {}) {
     this.prefixRequests += 1;
     if (info.prefixStable !== false) {
@@ -176,6 +200,20 @@ export class PerfMonitor {
     } else {
       this.prefixBusts += 1;
       this.lastBustReason = info.cacheBustReason ? String(info.cacheBustReason) : "prefix_changed";
+    }
+    if (info.prefixBreak === true) {
+      this.prefixBreaks += 1;
+      this.lastPrefixBreak = info.cachePrefixBreak || {
+        reason: info.cacheBustReason || "prefix_changed",
+        ts: this._now(),
+      };
+    }
+    if (Number.isFinite(info.simulatedHitRatePct) && info.simulatedHitRatePct >= 0) {
+      this.lastSimulatedHitRatePct = round1(info.simulatedHitRatePct);
+      if (this.prefixRequests > 1) {
+        this._simulatedHitSum += Number(info.simulatedHitRatePct);
+        this._simulatedHitCount += 1;
+      }
     }
   }
 
@@ -280,15 +318,27 @@ export class PerfMonitor {
       ? Math.round(ttftSamples.reduce((s, t) => s + t.ttft_ms, 0) / ttftSamples.length)
       : Math.round(storeUsage?.avg_ttft_ms || 0);
 
-    const totalCacheRead = Math.max(this.cacheReadTokens, Number(storeUsage?.cache_read || storeUsage?.cache_read_tokens || 0));
-    const totalCacheWrite = Math.max(this.cacheWriteTokens, Number(storeUsage?.cache_write || storeUsage?.cache_write_tokens || 0));
-    const totalPromptIn = Math.max(this.promptInputTokens, Number(storeUsage?.input_tokens || 0));
-    const totalPromptAll = totalPromptIn + totalCacheRead + totalCacheWrite;
+    const storeCacheRead = Number(storeUsage?.cache_read || storeUsage?.cache_read_tokens || 0);
+    const storeCacheWrite = Number(storeUsage?.cache_write || storeUsage?.cache_write_tokens || 0);
+    const storeInput = Number(storeUsage?.input_tokens || 0);
+
+    const totalCacheRead = Math.max(this.cacheReadTokens, storeCacheRead);
+    const totalCacheWrite = Math.max(this.cacheWriteTokens, storeCacheWrite);
+    const totalPromptIn = Math.max(this.promptInputTokens, storeInput);
+    const totalPromptAll = Math.max(this.totalPromptTokens, totalPromptIn + totalCacheRead + totalCacheWrite);
+    const totalCacheMiss = Math.max(this.cacheMissTokens, Math.max(0, totalPromptAll - totalCacheRead));
     const cacheHitRatePct = totalPromptAll > 0 ? round1((totalCacheRead / totalPromptAll) * 100) : 0;
+    const estimatedCostSavingsPct = totalPromptAll > 0
+      ? round1(((totalCacheRead * (1 - DEFAULT_CACHE_HIT_PRICE_RATIO)) / totalPromptAll) * 100)
+      : 0;
 
     const prefixStabilityPct = this.prefixRequests > 0
       ? round1((this.prefixStable / this.prefixRequests) * 100)
       : 100;
+    const staticPrefixStable = this.prefixBusts === 0;
+    const avgSimulatedHitRatePct = this._simulatedHitCount > 0
+      ? round1(this._simulatedHitSum / this._simulatedHitCount)
+      : this.lastSimulatedHitRatePct;
     const toolAccuracyPct = this.toolCallsTotal > 0
       ? round1((this.toolCallsOk / this.toolCallsTotal) * 100)
       : 100;
@@ -308,14 +358,22 @@ export class PerfMonitor {
       },
       optimization: {
         cache_hit_rate_pct: cacheHitRatePct,
+        cache_hit_rate: cacheHitRatePct,
         cache_read_tokens: totalCacheRead,
+        cache_hit_tokens: totalCacheRead,
+        cache_miss_tokens: totalCacheMiss,
         cache_write_tokens: totalCacheWrite,
         prompt_tokens: totalPromptAll,
+        estimated_cost_savings_pct: estimatedCostSavingsPct,
         prefix_stability_pct: prefixStabilityPct,
+        static_prefix_stable: staticPrefixStable,
         prefix_requests: this.prefixRequests,
         prefix_stable: this.prefixStable,
         prefix_busts: this.prefixBusts,
+        prefix_breaks: this.prefixBreaks,
         last_bust_reason: this.lastBustReason,
+        last_prefix_break: this.lastPrefixBreak,
+        simulated_cache_hit_rate_pct: avgSimulatedHitRatePct,
         tool_accuracy_pct: toolAccuracyPct,
         tool_calls_total: this.toolCallsTotal,
         tool_calls_ok: this.toolCallsOk,
@@ -324,6 +382,7 @@ export class PerfMonitor {
         edit_fuzzy_hits: this.editFuzzyHits,
         doom_loops_prevented: this.doomLoopsPrevented,
       },
+      recent_turns: [...this._recentTurns],
       system: {
         platform: process.platform,
         arch: process.arch,

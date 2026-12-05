@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { assertNotC, buildIsolatedChildEnvFromDirs } from '../src/cdrive_guard.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -36,12 +37,7 @@ function argValue(flag) {
 }
 
 function assertD(target, label) {
-  const abs = path.resolve(String(target));
-  const m = /^([a-zA-Z]):[\\/]/.exec(abs);
-  if (m && m[1].toUpperCase() === 'C') {
-    throw new Error(`[guard] 拒绝使用 C 盘路径（${label}）：${abs}`);
-  }
-  return abs;
+  return assertNotC(target, label);
 }
 
 async function resolveElectron() {
@@ -96,16 +92,12 @@ async function main() {
   const tempDir = path.join(dataRoot, 'temp');
   fs.mkdirSync(tempDir, { recursive: true });
 
-  const env = {
-    ...process.env,
-    FUSION_DATA_ROOT: dataRoot,
-    TEMP: tempDir,
-    TMP: tempDir,
-    TMPDIR: tempDir,
-  };
-  // 若从 ELECTRON_RUN_AS_NODE 环境继承，Electron 会变成纯 Node，桌面壳起不来。
-  delete env.ELECTRON_RUN_AS_NODE;
-  if (process.env.FUSION_PORT) env.FUSION_PORT = process.env.FUSION_PORT;
+  const env = buildIsolatedChildEnvFromDirs(
+    { temp: tempDir },
+    dataRoot,
+    process.env.FUSION_PORT ? { FUSION_PORT: process.env.FUSION_PORT } : {},
+    { isolateAppData: true, stripElectronRunAsNode: true },
+  );
 
   const electronArgs = [ROOT, ...passthrough];
   console.log(`[dev] electron : ${exe}`);

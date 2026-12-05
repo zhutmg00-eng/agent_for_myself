@@ -325,8 +325,9 @@ export function buildModelsJson(models, gatewayUrl = GATEWAY_URL) {
           sendSessionAffinityHeaders: true,
           supportsCacheControlOnTools: true,
           supportsLongCacheRetention: true,
+          supportsUsageInStreaming: true,
         },
-        models: entries,
+        models: [...entries].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
       },
     },
   };

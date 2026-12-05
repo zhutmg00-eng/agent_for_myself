@@ -43,72 +43,72 @@ export const PROFILES = {
   ChiefRouter: {
     name: "Chief", role: "总管", tagline: "拆解目标 · 调度团队 · 汇总结果",
     badge: "chief", glyph: "chief",
-    color: "#2563eb", darkColor: "#60a5fa", tone: "blue",
+    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
   },
   chief: {
     name: "Chief", role: "总管", tagline: "拆解目标 · 调度团队 · 汇总结果",
     badge: "chief", glyph: "chief",
-    color: "#2563eb", darkColor: "#60a5fa", tone: "blue",
+    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
   },
   boss: {
     name: "Boss", role: "群主", tagline: "分派任务 · 授权 · 决定共享范围",
     badge: "群主", glyph: "boss",
-    color: "#b45309", darkColor: "#fbbf24", tone: "amber",
+    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
   },
   coder: {
     name: "Coder", role: "工程师", tagline: "写代码 · 改文件 · 跑命令",
     badge: "coder", glyph: "coder",
-    color: "#c2410c", darkColor: "#fb923c", tone: "orange",
+    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
   },
   reviewer: {
     name: "Reviewer", role: "审查员", tagline: "验收 · 查漏 · 复核产出",
     badge: "review", glyph: "reviewer",
-    color: "#6d28d9", darkColor: "#a78bfa", tone: "violet",
+    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
   },
   librarian: {
     name: "Librarian", role: "文件管家", tagline: "群文件空间 · 归档 · 同步路径",
     badge: "files", glyph: "librarian",
-    color: "#0f766e", darkColor: "#2dd4bf", tone: "teal",
+    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
   },
   explore: {
     name: "Explore", role: "侦察员", tagline: "只读搜索 · 快速定位",
     badge: "explore", glyph: "explore",
-    color: "#0369a1", darkColor: "#38bdf8", tone: "sky",
+    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
   },
   plan: {
     name: "Plan", role: "架构师", tagline: "方案设计 · 文件清单",
     badge: "plan", glyph: "plan",
-    color: "#4338ca", darkColor: "#818cf8", tone: "indigo",
+    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
   },
   planner: {
     name: "Planner", role: "规划师", tagline: "拆解 · 排期 · 依赖与风险",
     badge: "plan", glyph: "plan",
-    color: "#4338ca", darkColor: "#818cf8", tone: "indigo",
+    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
   },
   writer: {
     name: "Writer", role: "文案", tagline: "文档 · 文案 · 结构化表达",
     badge: "writer", glyph: "writer",
-    color: "#be185d", darkColor: "#f472b6", tone: "rose",
+    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
   },
   analyst: {
     name: "Analyst", role: "分析师", tagline: "数据 · 指标 · 可验证的结论",
     badge: "analyst", glyph: "analyst",
-    color: "#0e7490", darkColor: "#22d3ee", tone: "cyan",
+    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
   },
   general: {
     name: "General", role: "执行者", tagline: "通用任务 · 工具执行",
     badge: "general", glyph: "general",
-    color: "#475569", darkColor: "#94a3b8", tone: "slate",
+    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
   },
   "general-purpose": {
     name: "General", role: "执行者", tagline: "通用任务 · 工具执行",
     badge: "general", glyph: "general",
-    color: "#475569", darkColor: "#94a3b8", tone: "slate",
+    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
   },
   teammate: {
     name: "Teammate", role: "协作者", tagline: "群内讨论 · 接力执行",
     badge: "teammate", glyph: "teammate",
-    color: "#047857", darkColor: "#34d399", tone: "emerald",
+    color: "var(--text)", darkColor: "var(--text)", tone: "slate",
   },
 };
 
@@ -141,7 +141,7 @@ export function profileFor(id, bot) {
     // Intentionally strip emojis so the UI stays crisp and vector-consistent.
     emoji: "",
     badge: bot?.badge || base.badge || "",
-    color: base.color || bot?.color || "#2563eb",
+    color: base.color || bot?.color || "var(--text)",
     tone: base.tone || "slate",
   };
 }

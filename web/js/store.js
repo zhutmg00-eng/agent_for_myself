@@ -2,6 +2,7 @@
 
 import { api, openEventStream } from "./api.js";
 import { profileFor, setCustomAvatars } from "./avatars.js";
+import { hasThinkTag, splitThink } from "./thinking.js";
 
 const listeners = new Set();
 let eventSource = null;
@@ -31,6 +32,8 @@ export const state = {
     tools: [],
     ticketId: null,
     threadId: null,
+    thinkStartedAt: null,
+    thinkEndedAt: null,
   },
   settings: null,
   health: null,          // normalised /api/health (kernel, gateway, data root)
@@ -78,6 +81,21 @@ export function emit() {
     if (!listeners.has(fn)) continue;
     try { fn(); } catch (err) { console.error("[store] listener failed", err); }
   }
+}
+
+/* Coalesce high-frequency streaming events (tool_invoked/tool_result deltas,
+ * synthesis deltas) into one view update per animation frame. Emitting per
+ * token made every intermediate frame a full diff pass for nothing. */
+let emitQueued = false;
+export function emitSoon() {
+  if (emitQueued) return;
+  emitQueued = true;
+  const flush = () => {
+    emitQueued = false;
+    emit();
+  };
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(flush);
+  else setTimeout(flush, 16);
 }
 
 function uid(prefix = "l") {
@@ -189,7 +207,10 @@ function setRooms(rawRooms) {
 }
 
 export function newActivity() {
-  return { round: false, typing: new Set(), tools: new Map(), turnTools: new Map() };
+  return {
+    round: false, typing: new Set(), tools: new Map(), turnTools: new Map(),
+    memberStarted: new Map(), // botId -> ts when their turn began (thinking timer)
+  };
 }
 
 export async function refreshRooms({ showSkeleton = false } = {}) {
@@ -1160,7 +1181,12 @@ export function applyEvent(evt) {
         case "turn_completed": {
           const speaker = payload?.speaker || payload?.member;
           if (speaker) {
-            const body = String(payload?.content ?? "");
+            /* Some gateways return reasoning as a separate field instead of
+             * inline <think> tags — normalise both into one inline form. */
+            const rawBody = String(payload?.content ?? "");
+            const body = typeof payload?.reasoning === "string" && payload.reasoning.trim()
+              ? `<think>${payload.reasoning}</think>${rawBody}`
+              : rawBody;
             const stamp = payload?.timestamp || new Date().toISOString();
             if (String(speaker) === "user") {
               // Reconcile the optimistic bubble instead of duplicating it.
@@ -1182,6 +1208,16 @@ export function applyEvent(evt) {
               evidence: normalizeEvidenceStatus(payload?.evidence),
               tools: completedTools,
             };
+            /* Reasoning models inline their chain-of-thought; record how long
+             * they were visibly "thinking" so the pill can show "(Xs)".
+             * Tool calls make the typing window unreliable → fall back to TTFT. */
+            if (hasThinkTag(body)) {
+              const startedAt = act.memberStarted?.get(String(speaker));
+              const elapsed = startedAt ? Date.now() - startedAt : 0;
+              const ttft = Number(payload?.telemetry?.ttft_ms) || undefined;
+              msg.thinkMs = completedTools.length ? ttft : (elapsed || ttft);
+            }
+            act.memberStarted?.delete(String(speaker));
             changed = appendRoomEvent(roomId, msg) || changed;
             act.typing.delete(speaker);
             act.tools.delete(speaker);
@@ -1207,13 +1243,20 @@ export function applyEvent(evt) {
           break;
         }
         case "member_started": {
-          if (payload?.member) act.typing.add(payload.member);
+          if (payload?.member) {
+            act.typing.add(payload.member);
+            act.memberStarted?.set(String(payload.member), Date.now());
+          }
           act.round = true;
           changed = true;
           break;
         }
         case "member_finished": {
-          if (payload?.member) { act.typing.delete(payload.member); act.tools.delete(payload.member); }
+          if (payload?.member) {
+            act.typing.delete(payload.member);
+            act.tools.delete(payload.member);
+            act.memberStarted?.delete(String(payload.member));
+          }
           changed = true;
           break;
         }
@@ -1322,13 +1365,16 @@ export function applyEvent(evt) {
       const act = state.activity[roomId];
       if (!act) continue;
       if (!act.turnTools) act.turnTools = new Map();
+      if (!act.memberStarted) act.memberStarted = new Map();
       if (kind === "turn_started") {
         act.typing.add(botId);
+        act.memberStarted.set(botId, Date.now());
         act.turnTools.set(botId, []);
       }
       if (kind === "turn_completed") {
         act.typing.delete(botId);
         act.tools.delete(botId);
+        act.memberStarted.delete(botId);
       }
       if (kind === "tool_invoked") {
         const item = {
@@ -1377,7 +1423,7 @@ export function applyEvent(evt) {
         changed = true;
       }
     }
-    if (changed) emit();
+    if (changed) emitSoon();
     return;
   }
 
@@ -1386,6 +1432,8 @@ export function applyEvent(evt) {
       state.chief.active = true;
       state.chief.plan = null;
       state.chief.streamText = "";
+      state.chief.thinkStartedAt = null;
+      state.chief.thinkEndedAt = null;
       changed = true;
       break;
     }
@@ -1416,8 +1464,19 @@ export function applyEvent(evt) {
     case "router.synthesis_delta": {
       state.chief.active = true;
       state.chief.streamText += String(payload?.delta || "");
-      changed = true;
-      break;
+      /* Reasoning window: from the first <think> fragment until real answer
+       * text starts, so the collapsed pill can show "已深度思考 (Xs)".
+       * hasThinkTag is a cheap includes-guard; splitThink only runs once the
+       * stream actually contains reasoning markers. Coalesce the resulting
+       * re-render into one animation frame (skip the synchronous emit below). */
+      if (!state.chief.thinkStartedAt && hasThinkTag(state.chief.streamText)) {
+        state.chief.thinkStartedAt = Date.now();
+      }
+      if (state.chief.thinkStartedAt && !state.chief.thinkEndedAt) {
+        if (splitThink(state.chief.streamText).answer) state.chief.thinkEndedAt = Date.now();
+      }
+      emitSoon();
+      return;
     }
     case "router.synthesis_completed": {
       const summary = String(payload?.summary || "");
@@ -1425,12 +1484,17 @@ export function applyEvent(evt) {
       if (text) {
         state.chief.messages.push({
           id: uid("c"), type: "msg", speaker: "ChiefRouter", content: text, ts: new Date().toISOString(),
+          thinkMs: state.chief.thinkStartedAt && state.chief.thinkEndedAt
+            ? state.chief.thinkEndedAt - state.chief.thinkStartedAt
+            : null,
         });
       }
       state.chief.active = false;
       state.chief.streamText = "";
       state.chief.plan = null;
       state.chief.tools = [];
+      state.chief.thinkStartedAt = null;
+      state.chief.thinkEndedAt = null;
       changed = true;
       refreshContext();
       break;

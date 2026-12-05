@@ -13,9 +13,11 @@ import {
   scrollToBottom, isNearBottom, escapeAttr, pickAvatarFile, fileToAvatarDataUrl,
 } from "../ui.js";
 import { renderMarkdown } from "../markdown.js";
+import { splitThink, thinkingPanelHTML, bindThinkingPanels, ensureThinkingTicker } from "../thinking.js";
 import {
   formatModelShort, buildModelSelectOptionsHTML, promptCustomModel, CUSTOM_MODEL_VALUE,
 } from "../models.js";
+import { updateSettings } from "../store.js";
 
 const POLICY_LABEL = { shared: "共享全文", summary: "仅摘要", isolated: "各自独立" };
 const POLICY_HINT = {
@@ -288,7 +290,7 @@ export class GroupView {
                 <span class="composer-policy-pill" id="composer-policy" title="上下文策略">
                   <span class="policy-dot"></span><span class="policy-text">共享全文</span>
                 </span>
-                <span class="composer-model" id="composer-model" title="当前模型">${escapeHtml(modelShort())}</span>
+                <select class="composer-model-select" id="composer-model" aria-label="切换模型" title="切换模型">${modelOptionsHTML()}</select>
               </div>
               <span class="composer-hint"><kbd>Enter</kbd> 发送 · <kbd>Shift+Enter</kbd> 换行 · <kbd>@</kbd> 提及</span>
               <div class="composer-bar-right">
@@ -478,6 +480,40 @@ export class GroupView {
         setTimeout(() => { this.isProgrammaticScroll = false; }, 320);
       });
     }
+
+    // Composer model pill: switch the global default model in place.
+    if (this.el.modelText) {
+      this.el.modelText.addEventListener("change", async (ev) => {
+        let value = ev.target.value;
+        if (value === CUSTOM_MODEL_VALUE) {
+          const custom = await promptCustomModel({ current: state.settings?.model || "" });
+          this.syncModelPill();
+          if (!custom) return;
+          value = custom;
+        }
+        if (!value || value === String(state.settings?.model || "")) {
+          this.syncModelPill();
+          return;
+        }
+        try {
+          await updateSettings({ model: value });
+          toast(`模型已切换为 ${formatModelShort(value, state.models)}`, "success");
+        } catch (err) {
+          toast(`切换失败：${err.message}`, "error");
+        }
+        this.syncModelPill();
+      });
+    }
+
+    // Keep the thinking timers honest without store round-trips.
+    ensureThinkingTicker();
+  }
+
+  /** Re-render the model pill options after settings/models refresh. */
+  syncModelPill() {
+    if (!this.el.modelText) return;
+    this.el.modelText.innerHTML = modelOptionsHTML();
+    this.el.modelText.value = String(state.settings?.model || state.health?.model || "");
   }
 
   updateScrollBottomButton() {
@@ -541,7 +577,8 @@ export class GroupView {
       this.el.policyPill.title = `上下文策略：${POLICY_LABEL[room.context_policy] || "共享全文"} · ${POLICY_HINT[room.context_policy] || ""}`;
     }
     if (this.el.modelText) {
-      this.el.modelText.textContent = modelShort();
+      const next = String(state.settings?.model || state.health?.model || "");
+      if (this.el.modelText.value !== next || !(this.el.modelText.options?.length)) this.syncModelPill();
     }
   }
 
@@ -872,34 +909,53 @@ export class GroupView {
     this.lastMessageCount = newCount;
 
     this.el.inner.className = "chat-inner";
-    const blocks = [];
+    const entries = [];
     for (let i = 0; i < list.length; i++) {
       const item = list[i];
       if (item.type === "msg") {
-        blocks.push(this.messageHTML(item, room));
+        const key = String(item.id || (item.messageSeq ? `seq_${item.messageSeq}` : `msg_${i}`));
+        const toolsSig = Array.isArray(item.tools)
+          ? item.tools.map((t) => `${t.id || t.tool}:${t.status || t.state}:${t.duration || 0}:${String(t.output || "").length}`).join(",")
+          : "";
+        const sig = `${item.speaker}|${item.pending ? 1 : 0}|${item.failed ? 1 : 0}|${item.evidence || ""}|${item.content || ""}|${toolsSig}|${item.thinkMs ?? ""}`;
+        entries.push({ key, sig, html: this.messageHTML(item, room) });
       } else if (item.type === "assign") {
         const rows = [item];
         while (list[i + 1]?.type === "assign") rows.push(list[++i]);
-        blocks.push(this.assignHTML(rows, room));
+        entries.push({ key: `assign_${rows[0].id || rows[0].messageSeq || i}`, sig: rows.map((r) => `${r.member}:${r.task}`).join("|"), html: this.assignHTML(rows, room) });
       } else if (item.type === "file") {
         const rows = [item];
         while (list[i + 1]?.type === "file") rows.push(list[++i]);
-        blocks.push(this.fileCardHTML(rows));
+        entries.push({ key: `file_${rows[0].id || rows[0].fileId || i}`, sig: rows.map((r) => `${r.fileId}:${r.path}`).join("|"), html: this.fileCardHTML(rows) });
       } else if (item.type === "file_moved") {
-        blocks.push(`<div class="sysline">${ICONS.refresh}<span>文件 <b>${escapeHtml(fileName(item.newPath))}</b> 已移动，成员将按 file_id 自动使用新路径</span></div>`);
+        entries.push({ key: `fm_${item.id || i}`, sig: `${item.fileId}:${item.newPath}`, html: `<div class="sysline">${ICONS.refresh}<span>文件 <b>${escapeHtml(fileName(item.newPath))}</b> 已移动，成员将按 file_id 自动使用新路径</span></div>` });
       } else if (item.type === "subgroup") {
-        blocks.push(this.subgroupHTML(item));
+        entries.push({ key: `sg_${item.id || i}`, sig: `${item.subRoomId}:${item.topic}:${item.report}`, html: this.subgroupHTML(item) });
       } else if (item.type === "notice") {
-        blocks.push(`<div class="sysline">${ICONS.info}<span>${escapeHtml(item.content)}</span></div>`);
+        entries.push({ key: `notice_${item.id || i}`, sig: String(item.content || ""), html: `<div class="sysline">${ICONS.info}<span>${escapeHtml(item.content)}</span></div>` });
       }
     }
     const active = activeMembers(this.roomId);
+    const act = state.activity[this.roomId];
     for (const member of active) {
       const p = profileOf(member.id);
       const label = member.tool ? `正在执行 ${member.tool}` : "正在思考";
-      blocks.push(`<div class="typing-row">${avatar(member.id, 26)}<span style="color:${p.color};font-weight:500">${escapeHtml(p.name)}</span><span>${escapeHtml(label)}</span><span class="typing-dots"><i></i><i></i><i></i></span></div>`);
+      const liveTools = act?.turnTools?.get(member.id) || [];
+      const liveToolsSig = liveTools
+        .map((t) => `${t.id || t.tool}:${t.status || t.state}:${t.duration || 0}:${String(t.output || "").length}`)
+        .join(",");
+      const liveToolsHtml = liveTools.length ? `<div class="live-turn-tools">${toolsClusterHTML(liveTools)}</div>` : "";
+      const startedAt = act?.memberStarted?.get(member.id) || 0;
+      const timerHtml = !member.tool && startedAt
+        ? `<span class="typing-timer" data-live-timer="${startedAt}">0.0s</span>`
+        : "";
+      const pulseHtml = !member.tool ? `<span class="think-pulse" aria-hidden="true"><i></i><i></i></span>` : "";
+      const rowHtml = liveTools.length
+        ? `<div class="live-turn-block"><div class="typing-row">${avatar(member.id, 26)}<span style="color:${p.color};font-weight:500">${escapeHtml(p.name)}</span><span>${escapeHtml(label)}</span><span class="typing-dots"><i></i><i></i><i></i></span></div>${liveToolsHtml}</div>`
+        : `<div class="typing-row">${avatar(member.id, 26)}${pulseHtml}<span style="color:${p.color};font-weight:500">${escapeHtml(p.name)}</span><span>${escapeHtml(label)}</span>${timerHtml}<span class="typing-dots"><i></i><i></i><i></i></span></div>`;
+      entries.push({ key: `__typing_${member.id}`, sig: `${member.tool || ""}|${liveToolsSig}|${startedAt}`, html: rowHtml });
     }
-    this.el.inner.innerHTML = blocks.join("");
+    this.patchTimelineBlocks(entries);
 
     if (this.isLatched || force) {
       this.isProgrammaticScroll = true;
@@ -909,6 +965,99 @@ export class GroupView {
       });
     }
     this.bindMessageActions();
+  }
+
+  /* Keyed block patching: reuse unchanged DOM nodes across emits so streaming
+   * updates never re-create (and re-animate) the whole timeline. Only blocks
+   * whose signature changed get their innerHTML refreshed, with user state
+   * (accordion toggles, un-clamped outputs, reasoning pills) preserved. */
+  patchTimelineBlocks(entries) {
+    const inner = this.el.inner;
+    const existingByKey = new Map();
+    for (const child of Array.from(inner.children || [])) {
+      const k = child.dataset?.blockKey;
+      if (k) existingByKey.set(k, child);
+      else child.remove();
+    }
+    const wantKeys = new Set(entries.map((e) => e.key));
+    for (const [k, node] of existingByKey.entries()) {
+      if (!wantKeys.has(k)) {
+        node.remove();
+        existingByKey.delete(k);
+      }
+    }
+    const curOrder = Array.from(inner.children || []).map((el) => el.dataset?.blockKey);
+    const samePrefix = curOrder.every((k, idx) => entries[idx]?.key === k);
+    if (!samePrefix) {
+      let firstDiff = 0;
+      while (firstDiff < curOrder.length && entries[firstDiff]?.key === curOrder[firstDiff]) firstDiff += 1;
+      for (const el of Array.from(inner.children || []).slice(firstDiff)) {
+        const k = el.dataset?.blockKey;
+        el.remove();
+        if (k) existingByKey.delete(k);
+      }
+    }
+    for (const entry of entries) {
+      const prev = existingByKey.get(entry.key);
+      if (prev) {
+        if (prev.dataset.blockSig === entry.sig) continue;
+        const userToggled = new Map();
+        const unclamped = new Set();
+        $$(".tool-card", prev).forEach((tc) => {
+          const id = tc.dataset?.toolCard;
+          if (!id) return;
+          if (tc.dataset.userToggled === "1") userToggled.set(id, tc.classList.contains("is-expanded"));
+          const box = tc.querySelector(".tool-output-box");
+          if (box && !box.classList.contains("is-clamped")) unclamped.add(id);
+        });
+        const thinkToggled = new Map();
+        $$("[data-think-panel]", prev).forEach((tp, idx) => {
+          if (tp.dataset.userToggled === "1") thinkToggled.set(idx, tp.classList.contains("is-collapsed"));
+        });
+        const tmp = document.createElement("div");
+        tmp.innerHTML = entry.html;
+        const fresh = tmp.firstElementChild;
+        if (fresh) {
+          prev.className = fresh.className;
+          prev.innerHTML = fresh.innerHTML;
+          prev.dataset.blockSig = entry.sig;
+          $$(".tool-card", prev).forEach((tc) => {
+            const id = tc.dataset?.toolCard;
+            if (!id) return;
+            if (userToggled.has(id)) {
+              const exp = userToggled.get(id);
+              tc.dataset.userToggled = "1";
+              tc.classList.toggle("is-expanded", exp);
+              const body = tc.querySelector(".tool-card-body");
+              if (body) body.hidden = !exp;
+            }
+            if (unclamped.has(id)) {
+              const box = tc.querySelector(".tool-output-box");
+              const btn = tc.querySelector("[data-clamp-toggle]");
+              if (box) box.classList.remove("is-clamped");
+              if (btn) btn.textContent = "收起输出";
+            }
+          });
+          $$("[data-think-panel]", prev).forEach((tp, idx) => {
+            if (!thinkToggled.has(idx)) return;
+            const collapsed = thinkToggled.get(idx);
+            tp.classList.toggle("is-collapsed", collapsed);
+            tp.dataset.userToggled = "1";
+            const head = tp.querySelector(".think-head");
+            if (head) head.setAttribute("aria-expanded", collapsed ? "false" : "true");
+          });
+        }
+        continue;
+      }
+      const tmp = document.createElement("div");
+      tmp.innerHTML = entry.html;
+      const node = tmp.firstElementChild;
+      if (node) {
+        node.setAttribute("data-block-key", entry.key);
+        node.setAttribute("data-block-sig", entry.sig);
+        inner.appendChild(node);
+      }
+    }
   }
 
   welcomeHTML(room) {
@@ -999,6 +1148,16 @@ export class GroupView {
       ? `<span class="msg-telemetry-pill" title="TTFT: ${telem.ttft_ms ?? 0}ms · 速率: ${telem.tps ?? 0} tok/s · 耗时: ${item.ms ?? telem.total_ms ?? 0}ms">${ICONS.bolt}<span>${telem.tps ?? 0} tok/s · ${telem.ttft_ms ?? 0}ms</span></span>`
       : (item.ms ? `<span class="msg-telemetry-pill" title="耗时: ${item.ms}ms">${ICONS.bolt}<span>${item.ms}ms</span></span>` : "");
 
+    /* Reasoning models inline their chain-of-thought — split it out of the
+     * answer and render as a collapsible pill above the bubble. */
+    const think = splitThink(item.content || "");
+    const thinkPanel = think.hasThink
+      ? thinkingPanelHTML({ text: think.thinking, live: false, ms: item.thinkMs ?? null })
+      : "";
+    const answerHTML = isError
+      ? `${ICONS.info}<span>工具调用失败，已记录到运行日志。</span>`
+      : renderMarkdown(think.hasThink ? (think.answer || "") : (item.content || ""));
+
     return `<div class="msg-row is-bot is-assistant" data-role="assistant" data-msg-id="${escapeAttr(item.id || "")}">
       ${avatar(item.speaker, 30)}
       <div class="msg-main">
@@ -1010,9 +1169,10 @@ export class GroupView {
           ${telemetryPill}
           <span class="msg-time">${formatTime(item.ts)}</span>
         </div>
+        ${thinkPanel}
         ${toolsHTML}
         <div class="bubble markdown-body${isError ? " is-error" : ""}">
-          ${isError ? `${ICONS.info}<span>工具调用失败，已记录到运行日志。</span>` : renderMarkdown(item.content || "")}
+          ${answerHTML}
         </div>
         <div class="msg-toolbar">
           <button class="msg-copy" type="button" title="复制内容" aria-label="复制内容">${ICONS.copy} 复制</button>
@@ -1229,8 +1389,10 @@ export class GroupView {
       };
     });
 
-    // Feature 13: Code block copy in markdown-body
+    // Feature 13: Code block copy — fenced blocks carry a persistent header
+    // button (rendered by markdown.js); bare <pre> keeps the hover button.
     $$(".markdown-body pre", this.el.inner).forEach((pre) => {
+      if (pre.closest(".code-block")) return;
       if (pre.querySelector(".code-copy-btn")) return;
       const copyBtn = document.createElement("button");
       copyBtn.type = "button";
@@ -1253,6 +1415,32 @@ export class GroupView {
       pre.style.position = "relative";
       pre.appendChild(copyBtn);
     });
+
+    // Fenced code blocks: header copy button with "已复制" feedback.
+    $$(".code-copy", this.el.inner).forEach((btn) => {
+      btn.onclick = async (ev) => {
+        ev.stopPropagation();
+        const codeText = btn.closest(".code-block")?.querySelector("pre code")?.innerText
+          || btn.closest(".code-block")?.querySelector("pre")?.innerText
+          || "";
+        try {
+          await navigator.clipboard.writeText(codeText);
+          btn.classList.add("is-copied");
+          const label = btn.querySelector(".code-copy-text");
+          if (label) label.textContent = "已复制";
+          toast("代码已复制", "success");
+          setTimeout(() => {
+            btn.classList.remove("is-copied");
+            if (label) label.textContent = "复制";
+          }, 1500);
+        } catch {
+          toast("复制代码失败", "error");
+        }
+      };
+    });
+
+    // Reasoning pills: expand/collapse to review the chain of thought.
+    bindThinkingPanels(this.el.inner);
   }
 }
 
@@ -1260,6 +1448,19 @@ function modelShort() {
   const raw = state.settings?.model || state.health?.model || "";
   if (!raw) return "pi 内核 · 本地运行";
   return formatModelShort(raw, state.models);
+}
+
+/* Options for the composer model pill — grouped catalogue + custom id entry,
+ * fully reusing the upstream models.js helpers. */
+function modelOptionsHTML() {
+  const selected = String(state.settings?.model || state.health?.model || "");
+  return buildModelSelectOptionsHTML(state.models || [], {
+    selected,
+    defaultModel: String(state.health?.model || ""),
+    allowInherit: false,
+    allowCustom: true,
+    compact: true,
+  });
 }
 
 async function loadRoomQuiet(roomId) {

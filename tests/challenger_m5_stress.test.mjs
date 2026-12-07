@@ -802,14 +802,22 @@ describe("Challenge 4: Telemetry Precision Under High-Frequency Rounds", () => {
 // =============================================================================
 describe("Global System Constraint: Zero C-Drive Writes", () => {
   test("No temporary test artifacts, database files or logs exist on C: drive", () => {
-    const cTmpFusion = path.join(os.tmpdir(), "fusion-tests");
-    const cExists = fs.existsSync(cTmpFusion);
-    assert.equal(cExists, false, `Forbidden: C-drive test folder exists at ${cTmpFusion}`);
-
-    // Verify TEST_DATA_ROOT is strictly on D:
-    assert.ok(
-      TEST_DATA_ROOT.toLowerCase().startsWith("d:"),
-      `TEST_DATA_ROOT must be on D: drive, got ${TEST_DATA_ROOT}`,
+    assert.equal(
+      /^[cC]:[\\/]/.test(TEST_DATA_ROOT),
+      false,
+      `TEST_DATA_ROOT must not reside on C: drive, got ${TEST_DATA_ROOT}`,
     );
+
+    if (process.platform === "win32") {
+      const cTmpFusion = path.join(os.tmpdir(), "fusion-tests");
+      const cExists = fs.existsSync(cTmpFusion);
+      assert.equal(cExists, false, `Forbidden: C-drive test folder exists at ${cTmpFusion}`);
+
+      // Verify TEST_DATA_ROOT is strictly on D: on Windows hosts
+      assert.ok(
+        TEST_DATA_ROOT.toLowerCase().startsWith("d:"),
+        `TEST_DATA_ROOT must be on D: drive, got ${TEST_DATA_ROOT}`,
+      );
+    }
   });
 });

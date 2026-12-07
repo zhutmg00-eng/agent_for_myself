@@ -34,8 +34,8 @@ npm start
 # 打包 Windows 便携版（输出至 dist\AgentFusion-win64\AgentFusion.exe）
 node scripts/build_portable.mjs
 
-# 运行离线单元测试（294 项，无需网关）
-node --test
+# 运行离线单元测试（无需网关）
+npm test
 ```
 
 ## 说明

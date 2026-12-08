@@ -46,6 +46,7 @@
 
 | 记录 | 内容 |
 |---|---|
+| [`verification/WORKBENCH_030.md`](verification/WORKBENCH_030.md) | 0.3.0 任务发起、附件、真实交付、验收恢复和桌面冒烟 |
 | [`verification/WORKBENCH_020.md`](verification/WORKBENCH_020.md) | 0.2.0 工作台、访问边界、真实模型和 Windows 便携版 |
 | [`verification/HERMES_ROUND2.md`](verification/HERMES_ROUND2.md) | 审批/工具集/技能/记忆落地验收 |
 | [`verification/HERMES_ROUND3.md`](verification/HERMES_ROUND3.md) | 上下文水位/证据阶梯/压缩策略验收 |

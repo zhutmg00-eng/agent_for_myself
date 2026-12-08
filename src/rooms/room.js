@@ -964,10 +964,24 @@ export class Room {
 
   /* ------------------------------------------------------------------ say */
 
+  setWorkbenchState(state, error = null) {
+    if (!this.settings.workbench) return;
+    this.settings.workbench = { ...this.settings.workbench, state, error };
+    this.updated_at = nowIso();
+    try {
+      this.store?.upsertRoom?.(this.snapshot());
+    } catch (err) {
+      log.warn("persist workbench state failed", this.room_id, err?.message || err);
+    }
+  }
+
   /** Append a user message and schedule a round (does not block on the round). */
   async say({ speaker = "user", content } = {}) {
     const text = String(content ?? "").trim();
     if (!text) throw new Error("content is required");
+    if (this.settings.workbench && (this.round_running || this.pending_rounds)) {
+      throw Object.assign(new Error("任务正在执行，请等当前回合结束"), { status: 409 });
+    }
     const record = {
       speaker,
       content: text,
@@ -989,9 +1003,10 @@ export class Room {
     this.status = "active";
     this.updated_at = record.timestamp;
     this.mentionMembers(text, speaker);
+    this.pending_rounds += 1;
+    this.setWorkbenchState("queued");
     await this.emit("turn_completed", { ...record });
     await this.emit("circuit_breaker_reset", { reset_by: speaker });
-    this.pending_rounds += 1;
     this.enqueueRound(text);
     return { status: "accepted", room_id: this.room_id };
   }
@@ -1077,6 +1092,7 @@ export class Room {
     this.last_round_id = roundId;
     this.round_running += 1;
     this.pending_rounds = Math.max(0, this.pending_rounds - 1);
+    this.setWorkbenchState("running");
     this.relays = 0;
     if (this.settings?.base_relay_limit) {
       this.relay_limit = Number(this.settings.base_relay_limit);
@@ -1101,6 +1117,7 @@ export class Room {
     const mentionList = [...String(roundMessage).matchAll(MENTION_RE)].map((m) => m[1]);
     await this.emit("round_started", {
       round_id: roundId,
+      ...(this.settings.workbench ? { workbench: this.settings.workbench } : {}),
       instruction: truncate(roundMessage, 500),
       members: [...this.members],
       context_policy: this.context_policy,
@@ -1109,6 +1126,7 @@ export class Room {
     });
 
     const spoken = [];
+    let roundError = null;
     const seen = new Set();
     const executedUnits = new Set();
     const assignmentOrder = [];
@@ -1279,6 +1297,7 @@ export class Room {
 
         if (hasError) {
           const errorMsg = result?.error || (isTimeout ? `Watchdog timeout after ${timeoutMs}ms` : "turn aborted");
+          roundError ||= `${nextId}: ${truncate(errorMsg, 280)}`;
           if (isTimeout) {
             await this.emit("turn_timeout", {
               bot_id: nextId,
@@ -1465,17 +1484,26 @@ export class Room {
         });
       }
     } catch (err) {
+      roundError ||= truncate(err?.message || String(err), 280);
       log.error("round loop failed", err?.stack || err);
     } finally {
+      const cancelled = Boolean(this._roundAbortController?.signal.aborted);
       this.round_running = Math.max(0, this.round_running - 1);
       this._activeTurnController = null;
       this._roundAbortController = null;
+      if (this.settings.workbench) {
+        if (cancelled) this.setWorkbenchState("stopped");
+        else if (roundError || paused || !spoken.length) {
+          this.setWorkbenchState("attention", roundError || (paused ? "回合提前暂停" : "智能体尚未给出结果"));
+        } else this.setWorkbenchState("ready");
+      }
       await this.emit("round_completed", {
         round_id: roundId,
         speakers: spoken,
         paused: paused || this.status !== "active",
         spawned_children: [...this.child_rooms],
         ms: Date.now() - startedAt,
+        ...(this.settings.workbench ? { workbench: this.settings.workbench } : {}),
       });
     }
 

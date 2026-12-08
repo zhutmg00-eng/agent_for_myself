@@ -1414,7 +1414,9 @@ function resolveRoomFilePath(roomId, relPath) {
 function filePreview(app, roomId, fileId) {
   const entry = roomFileEntries(app, roomId).find((f) => f.file_id === fileId);
   if (!entry) return { status: 404, body: { error: "file not found" } };
-  const abs = resolveRoomFilePath(roomId, entry.path);
+  const abs = getRoomObject(app, roomId)?.settings?.workbench
+    ? resolveTaskArtifact(roomId, entry.path)
+    : resolveRoomFilePath(roomId, entry.path);
   if (!abs) return { status: 404, body: { error: "file is outside the workspace or missing" } };
   let stat;
   try {
@@ -1458,6 +1460,19 @@ function filePreview(app, roomId, fileId) {
       content,
     },
   };
+}
+
+function resolveTaskArtifact(roomId, relPath) {
+  try {
+    const abs = resolveRoomFilePath(roomId, relPath);
+    if (!abs) return null;
+    const root = path.join(fs.realpathSync(DIRS.rooms), roomId, "files");
+    const real = fs.realpathSync(abs);
+    const relative = path.relative(root, real);
+    return relative && !path.isAbsolute(relative) && relative.split(path.sep)[0] !== ".." ? real : null;
+  } catch {
+    return null;
+  }
 }
 
 /* ------------------------------------------------------------------ settings */
@@ -2069,13 +2084,16 @@ function statFile(file) {
   }
 }
 
-function sendFile(res, file, stat) {
+function sendFile(res, file, stat, downloadName = null) {
   const ext = path.extname(file).toLowerCase();
+  const encodedName = downloadName && encodeURIComponent(downloadName).replace(/['()*]/g, (char) =>
+    `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
   res.writeHead(200, {
-    "Content-Type": MIME[ext] || "application/octet-stream",
+    "Content-Type": downloadName ? "application/octet-stream" : MIME[ext] || "application/octet-stream",
     "Content-Length": stat.size,
-    "Cache-Control": "no-cache",
+    "Cache-Control": downloadName ? "no-store" : "no-cache",
     "X-Content-Type-Options": "nosniff",
+    ...(encodedName ? { "Content-Disposition": `attachment; filename*=UTF-8''${encodedName}` } : {}),
   });
   const stream = fs.createReadStream(file);
   stream.on("error", (err) => {
@@ -2086,6 +2104,7 @@ function sendFile(res, file, stat) {
       /* ignore */
     }
   });
+  res.once("close", () => stream.destroy());
   stream.pipe(res);
 }
 
@@ -2292,11 +2311,91 @@ async function roomSay(app, roomId, content) {
     return { status: 503, body: { error: "room runtime unavailable" } };
   }
   if (typeof room.say !== "function") return { status: 503, body: { error: "room runtime unavailable" } };
+  if (room.settings?.workbench) {
+    // A task has one foreground run. Check and queue it before acknowledging
+    // the request, so simultaneous sends get a clear conflict response.
+    return { status: 200, body: await room.say({ speaker: "user", content }) };
+  }
   // Fire-and-forget: the round runs in the background and is observable via SSE.
   Promise.resolve()
     .then(() => room.say({ speaker: "user", content }))
     .catch((err) => log.error("room.say failed:", roomId, errorMessage(err)));
   return { status: 200, body: { status: "accepted", room_id: roomId } };
+}
+
+const WORKBENCH_PRESETS = new Map([
+  ["collaborate", {
+    members: ["boss", "coder", "librarian", "reviewer"],
+    topic: "先分派工作，再汇报实际完成项、尚待处理项和生成的 file_id。需要交付文档时使用群文件。",
+    disabled: [],
+  }],
+  ["document", {
+    members: ["boss", "writer", "librarian", "reviewer"],
+    topic: "按顺序分派：writer 撰写，librarian 用 room_file_save 保存为 Markdown 并返回 file_id，reviewer 按 file_id 读回复核。尊重用户要求的文件名。",
+    disabled: ["exec", "file_write"],
+  }],
+  ["review", {
+    members: ["boss", "coder", "reviewer", "librarian"],
+    topic: "检查用户指定的项目材料或变更。保留源文件，指出具体发现与依据，再用群文件交付审阅报告。",
+    disabled: ["exec", "file_write", "mcp", "plugins", "web"],
+  }],
+]);
+
+async function createWorkbenchTask(app, body) {
+  const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+  const preset = WORKBENCH_PRESETS.get(body.preset);
+  if (!prompt || prompt.length > 16000) return { status: 400, body: { error: "任务描述须为 1 至 16000 字符" } };
+  if (!preset) return { status: 400, body: { error: "请选择有效的任务方式" } };
+  if (typeof body.request_id !== "string" || !/^[0-9a-f]{32}$/.test(body.request_id)) {
+    return { status: 400, body: { error: "无效的任务请求标识" } };
+  }
+  const projectId = body.project_id ?? app.store?.getActiveProjectId?.();
+  if (projectId != null && (typeof projectId !== "string" || !app.store?.getProject?.(projectId))) {
+    return { status: 404, body: { error: "找不到指定的项目" } };
+  }
+  if (!app.rooms?.create || !app.store) return { status: 503, body: { error: "任务执行服务尚未就绪" } };
+  const inputs = body.inputs ?? [];
+  if (!Array.isArray(inputs) || inputs.length > 3 || inputs.some((file) =>
+    typeof file?.name !== "string" || file.name.length > 180 || /[\\/\u0000-\u001f]/.test(file.name) ||
+    !/\.(txt|md|csv|json|ya?ml|log)$/i.test(file.name) || typeof file.content !== "string" ||
+    Buffer.byteLength(file.content, "utf8") > 100 * 1024)) {
+    return { status: 400, body: { error: "资料仅接受 TXT、Markdown、CSV、JSON、YAML 或 LOG，最多 3 份，每份限 100 KB" } };
+  }
+
+  const roomId = `task-${body.request_id}`;
+  const existing = getRoomObject(app, roomId);
+  if (existing?.settings?.workbench) return { status: 200, body: roomSnapshot(app, roomId) };
+  const firstLine = prompt.split(/\r?\n|[。！？!?]|\.(?=\s|$)/, 1)[0].trim();
+  const title = Array.from(firstLine || prompt.replace(/\s+/g, " ")).slice(0, 44).join("");
+  await app.rooms.create({
+    workbench_id: roomId,
+    title,
+    owner_id: "boss",
+    members: preset.members,
+    project_id: projectId,
+    topic: preset.topic,
+    settings: {
+      workbench: { preset: body.preset, state: "queued", error: null },
+      disabled_toolsets: preset.disabled,
+      watchdog_timeout_ms: 90_000,
+    },
+  });
+  const room = getRoomObject(app, roomId);
+  try {
+    for (const [index, file] of inputs.entries()) {
+      await room.fileSpace.save({
+        name: `inputs/${index + 1}-${file.name}`,
+        content: file.content,
+        description: "任务输入资料",
+        tags: ["workbench-input"],
+        actor: "user",
+      });
+    }
+    await room.say({ speaker: "user", content: prompt });
+  } catch (err) {
+    room.setWorkbenchState("attention", errorMessage(err));
+  }
+  return { status: 201, body: roomSnapshot(app, roomId) };
 }
 
 async function updateRoom(app, roomId, body) {
@@ -2610,6 +2709,8 @@ function submitTask(app, prompt) {
 /* --------------------------------------------------------------- dispatcher */
 
 const ROUTES = {
+  taskArtifact: /^\/api\/workbench\/tasks\/([^/]+)\/artifacts\/([^/]+)\/download$/,
+  taskAccept: /^\/api\/workbench\/tasks\/([^/]+)\/accept$/,
   bot: /^\/api\/bots\/([^/]+)$/,
   avatar: /^\/api\/avatars\/([^/]+)\/([^/]+)$/,
   roomMessages: /^\/api\/rooms\/([^/]+)\/messages$/,
@@ -2647,6 +2748,41 @@ function badPathId(decoded) {
 async function handleApi(app, req, res, url) {
   const method = req.method || "GET";
   const pathname = url.pathname;
+
+  if (method === "POST" && pathname === "/api/workbench/tasks") {
+    const result = await createWorkbenchTask(app, await readJson(req));
+    return sendJson(res, result.status, result.body);
+  }
+
+  const acceptTask = method === "POST" && pathname.match(ROUTES.taskAccept);
+  if (acceptTask) {
+    const roomId = safeDecode(acceptTask[1]);
+    const room = badPathId(roomId) ? null : getRoomObject(app, roomId);
+    const status = room?.settings?.workbench?.state;
+    if (!status) return notFound(res, "任务不存在");
+    if (status !== "ready" && status !== "accepted") {
+      return sendJson(res, 409, { error: "当前任务还未完成执行" });
+    }
+    if (status === "ready") {
+      room.setWorkbenchState("accepted");
+      await room.emit("updated", room.snapshot());
+    }
+    return sendJson(res, 200, roomSnapshot(app, roomId));
+  }
+
+  const artifact = method === "GET" && pathname.match(ROUTES.taskArtifact);
+  if (artifact) {
+    const roomId = safeDecode(artifact[1]);
+    const fileId = safeDecode(artifact[2]);
+    if (badPathId(roomId) || badPathId(fileId) || !getRoomObject(app, roomId)?.settings?.workbench) {
+      return notFound(res, "任务交付物不存在");
+    }
+    const entry = roomFileEntries(app, roomId).find((file) => file.file_id === fileId);
+    const file = entry && resolveTaskArtifact(roomId, entry.path);
+    const stat = file && statFile(file);
+    if (!stat) return notFound(res, "任务交付物不存在");
+    return sendFile(res, file, stat, path.basename(file));
+  }
 
   /* E01 health */
   if (method === "GET" && pathname === "/api/health") {

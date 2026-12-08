@@ -91,6 +91,9 @@ export class RoomManager {
         });
         await room.loadMembers();
         await room.loadHistory(1000);
+        if (["queued", "running"].includes(room.settings.workbench?.state)) {
+          room.setWorkbenchState("interrupted");
+        }
         this.rooms.set(row.room_id, room);
       } catch (err) {
         log.error("restore room failed", row?.room_id, err?.message || err);
@@ -136,7 +139,8 @@ export class RoomManager {
       ? input.context_policy
       : "shared";
 
-    const roomId = newRoomId(new Set(this.rooms.keys()));
+    const roomId = input.workbench_id || newRoomId(new Set(this.rooms.keys()));
+    if (this.rooms.has(roomId)) throw new Error("Room already exists");
     const record = {
       room_id: roomId,
       title: truncate(input.title || "", MAX_TITLE),
@@ -196,6 +200,7 @@ export class RoomManager {
       );
     } catch (err) {
       log.error("persist room failed", err?.message || err);
+      if (input.workbench_id) throw err;
     }
     try {
       fs.mkdirSync(path.join(DIRS.rooms, roomId, "files"), { recursive: true });

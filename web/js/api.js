@@ -176,6 +176,10 @@ export const api = {
   files: (id) => request(`/api/rooms/${encodeURIComponent(id)}/files`),
   filePreview: (roomId, fileId) => request(`/api/rooms/${encodeURIComponent(roomId)}/files/${encodeURIComponent(fileId)}`),
   createRoom: (payload) => request("/api/rooms", { method: "POST", body: payload }),
+  createWorkbenchTask: (payload) => request("/api/workbench/tasks", { method: "POST", body: payload }),
+  acceptWorkbenchTask: (id) => request(`/api/workbench/tasks/${encodeURIComponent(id)}/accept`, { method: "POST", body: {} }),
+  taskArtifactUrl: (roomId, fileId) =>
+    `/api/workbench/tasks/${encodeURIComponent(roomId)}/artifacts/${encodeURIComponent(fileId)}/download`,
   updateRoom: (id, payload) => request(`/api/rooms/${encodeURIComponent(id)}`, { method: "PUT", body: payload }),
   say: (id, content) => request(`/api/rooms/${encodeURIComponent(id)}/say`, { method: "POST", body: { content }, timeout: 60000 }),
   abortRoom: (id, roundId) => request(`/api/rooms/${encodeURIComponent(id)}/abort`, {

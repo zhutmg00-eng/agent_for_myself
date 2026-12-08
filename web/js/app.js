@@ -13,7 +13,8 @@ import {
 import { ChiefView, chiefInspectorHTML } from "./views/chief.js";
 import { GroupView, groupInspectorHTML, bindGroupInspector } from "./views/group.js";
 import { BotView } from "./views/bot.js";
-import { WorkspaceView } from "./views/workspace.js";
+import { WorkspaceView, taskStatusHTML, workspaceTasks } from "./views/workspace.js";
+import { TaskView } from "./views/task.js";
 import { openSettings } from "./views/settings.js";
 import { openProjectModal, projectInspectorHTML, bindProjectInspector } from "./views/projects.js";
 import { setMentionColorizer } from "./markdown.js";
@@ -158,7 +159,7 @@ function bindShell() {
   }, true);
   $("#btn-workspace").addEventListener("click", openWorkspace);
   els.chiefCard.addEventListener("click", () => openChief());
-  $("#btn-new").addEventListener("click", openNewGroup);
+  $("#btn-new").addEventListener("click", focusNewTask);
   $("#btn-new-room").addEventListener("click", openNewGroup);
   $("#btn-settings").addEventListener("click", () => openSettings());
   $("#btn-usage").addEventListener("click", () => openSettings({ tab: "usage" }));
@@ -182,6 +183,10 @@ function bindShell() {
     const row = ev.target.closest("[data-room-id]");
     if (row) openRoom(row.dataset.roomId);
   });
+  $("#sidebar-tasks").addEventListener("click", (ev) => {
+    const id = ev.target.closest("[data-sidebar-task]")?.dataset.sidebarTask;
+    if (id) openRoom(id).catch((err) => toast(err.message, "error"));
+  });
   els.botList.addEventListener("click", (ev) => {
     const row = ev.target.closest("[data-bot-id]");
     if (row) openBot(row.dataset.botId);
@@ -193,7 +198,7 @@ function bindShell() {
   document.addEventListener("keydown", (ev) => {
     const mod = ev.ctrlKey || ev.metaKey;
     if (mod && ev.key.toLowerCase() === "k") { ev.preventDefault(); openSearch(); }
-    if (mod && ev.key.toLowerCase() === "n") { ev.preventDefault(); openNewGroup(); }
+    if (mod && ev.key.toLowerCase() === "n") { ev.preventDefault(); focusNewTask(); }
     if (mod && ev.key.toLowerCase() === "b") { ev.preventDefault(); mobile.matches ? menuButton.click() : toggleSidebar(); }
     if (mod && ev.key === ",") { ev.preventDefault(); openSettings(); }
     if (ev.key === "Escape" && els.app.classList.contains("has-mobile-nav")) {
@@ -219,7 +224,7 @@ function bindShell() {
 
 function renderRoomList() {
   if (!els.roomList) return;
-  const rooms = sortedRooms();
+  const rooms = sortedRooms().filter((room) => !room.settings?.workbench);
   const isLoading = Boolean(state.roomsLoading) && rooms.length === 0;
   if (isLoading) {
     els.roomList.setAttribute("aria-busy", "true");
@@ -278,6 +283,14 @@ function renderSidebar() {
   }
 
   renderRoomList();
+  const sidebarTasks = $("#sidebar-tasks");
+  const taskMarkup = workspaceTasks(curProj?.id).slice(0, 8).map((room) => `
+    <button class="task-side-row" type="button" data-sidebar-task="${escapeAttr(room.room_id)}"
+      title="${escapeAttr(roomTitle(room))}" aria-label="${escapeAttr(roomTitle(room))}"
+      ${state.view.id === room.room_id ? 'aria-current="page"' : ""}>
+      ${ICONS.file}<span class="task-side-title">${escapeHtml(roomTitle(room))}</span>${taskStatusHTML(room)}
+    </button>`).join("") || '<p class="task-side-empty">暂无项目任务</p>';
+  if (sidebarTasks.innerHTML !== taskMarkup) sidebarTasks.innerHTML = taskMarkup;
 
   const bots = state.bots.filter((b) => b.id !== "ChiefRouter");
   els.botList.innerHTML = bots.map((bot) => {
@@ -341,11 +354,20 @@ function renderTitle() {
   if (state.view.type === "workspace") $("#btn-workspace").setAttribute("aria-current", "page");
   else $("#btn-workspace").removeAttribute("aria-current");
   document.title = title ? `${title} · AgentFusion` : "AgentFusion";
+  const taskId = state.view.type === "group" && state.roomById[state.view.id]?.settings?.workbench ? state.view.id : null;
+  const hash = taskId ? `#${encodeURIComponent(taskId)}` : "";
+  if (window.location.hash !== hash) history.replaceState(null, "", window.location.pathname + window.location.search + hash);
+}
+
+function focusNewTask() {
+  openWorkspace();
+  $("#task-prompt")?.focus();
 }
 
 function renderView() {
   const { type, id } = state.view;
-  const key = `${type}:${id || ""}`;
+  const isTask = type === "group" && Boolean(state.roomById[id]?.settings?.workbench);
+  const key = `${isTask ? "task" : type}:${id || ""}`;
   if (key !== currentKey) {
     if (currentView && currentView.destroy) currentView.destroy();
     currentView = null;
@@ -353,8 +375,6 @@ function renderView() {
     els.view.innerHTML = "";
     if (type === "workspace") {
       currentView = new WorkspaceView(els.view, {
-        create: openNewGroup,
-        search: openSearch,
         project: openProjectModal,
         approvals: () => openSettings({ tab: "approvals" }),
         settings: openSettings,
@@ -362,6 +382,9 @@ function renderView() {
       currentView.mount();
     } else if (type === "chief") {
       currentView = new ChiefView(els.view);
+      currentView.mount();
+    } else if (isTask) {
+      currentView = new TaskView(els.view, id, { approvals: () => openSettings({ tab: "approvals" }) });
       currentView.mount();
     } else if (type === "group") {
       currentView = new GroupView(els.view);
@@ -628,6 +651,7 @@ function renderLoading() {
 }
 
 async function start() {
+  const restoredTask = /^#(task-[0-9a-f]{32})$/.exec(window.location.hash)?.[1];
   cacheEls();
   bindShell();
   setMentionColorizer((name) => profileFor(name).color);
@@ -637,6 +661,9 @@ async function start() {
     render();
   });
   await boot();
+  if (restoredTask && state.roomById[restoredTask]?.settings?.workbench) {
+    openRoom(restoredTask).catch((err) => toast(err.message, "error"));
+  }
   render();
   refreshHealth();
   setInterval(() => { if (!document.hidden) refreshHealth(); }, 30000);

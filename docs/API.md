@@ -5,6 +5,9 @@
 | 方法和路径 | 用途 |
 | --- | --- |
 | `GET /api/health` | 服务版本、网关、内核、模块就绪状态 |
+| `POST /api/workbench/tasks` | 用 `prompt`、`preset`、32 位十六进制 `request_id` 及可选 `project_id`、`inputs` 创建并执行任务；同一请求 ID 重试返回同一任务 |
+| `POST /api/workbench/tasks/:id/accept` | 将待验收任务标记为已验收 |
+| `GET /api/workbench/tasks/:id/artifacts/:fileId/download` | 下载任务文件空间中与 `file_id` 对应的原始文件 |
 | `GET /api/rooms`、`GET /api/rooms/:id` | 房间列表与快照，`round_running` 表示读取时是否正在执行回合 |
 | `POST /api/rooms` | 建群，支持 `title`、`members`、`owner_id`、`context_policy`、`project_id` |
 | `POST /api/rooms/:id/say` | 发送 `{"content":"…"}`，接受后在后台运行房间回合 |
@@ -23,5 +26,7 @@ Invoke-RestMethod 'http://127.0.0.1:8720/api/rooms'
 ```
 
 `/api/health` 返回 200 表示 HTTP 服务可达。客户端根据 `gateway.ok`、`wiring` 和 `errors` 判断具体模块状态。实时事件通过 SSE 的 `id` 字段携带序号，JSON 保留 `topic`、`sender` 和 `payload`。重连时服务器依据 `Last-Event-ID` 补发最近 2,000 个序号内的事件，较早记录通过线程接口读取。
+
+任务沿用房间、回合与事件模型。工作台通过房间的 `settings.workbench` 识别任务并读取状态。任务方式为 `collaborate`、`document` 或 `review`。可选资料使用 `{name, content}` 结构，最多三份 UTF-8 文本，每份 100 KB。
 
 主要路由定义见 [Node 服务源码](../src/api/server.js)。[旧版兼容契约](CONTRACT_API.md)记录 Python 上游与移植关系，包含历史端口和访问策略。

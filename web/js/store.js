@@ -945,6 +945,17 @@ export async function createRoom(payload) {
   return roomId;
 }
 
+export async function createWorkbenchTask(payload) {
+  const room = normalizeRoom(await api.createWorkbenchTask(payload));
+  if (!room) throw new Error("任务服务没有返回有效回执");
+  state.roomById[room.room_id] = room;
+  state.rooms = sortedRooms([...state.rooms.filter((previous) => previous.room_id !== room.room_id), room]);
+  state.activity[room.room_id] ??= newActivity();
+  state.activity[room.room_id].round = Boolean(room.round_running);
+  state.activity[room.room_id].roundId = room.active_round_id ?? null;
+  return room.room_id;
+}
+
 export async function updateRoomMeta(roomId, payload) {
   const raw = await api.updateRoom(roomId, payload);
   const updated = normalizeRoom({ ...(state.roomById[roomId] || {}), ...(raw || {}), room_id: roomId });
@@ -1264,6 +1275,7 @@ export function applyEvent(evt) {
         case "round_started": {
           act.round = true;
           act.roundId = payload?.round_id || null;
+          if (payload?.workbench) room.settings = { ...room.settings, workbench: payload.workbench };
           changed = true;
           break;
         }
@@ -1272,6 +1284,7 @@ export function applyEvent(evt) {
           act.roundId = null;
           act.typing.clear();
           act.tools.clear();
+          if (payload?.workbench) room.settings = { ...room.settings, workbench: payload.workbench };
           changed = true;
           refreshRooms().catch(() => {});
           refreshContext();

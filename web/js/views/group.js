@@ -275,8 +275,9 @@ function evidenceSummaryHTML(summary) {
 }
 
 export class GroupView {
-  constructor(root) {
+  constructor(root, { task = false } = {}) {
     this.root = root;
+    this.task = task;
     this.roomId = null;
     this.unsub = null;
     this.isLatched = true;
@@ -302,7 +303,7 @@ export class GroupView {
     this.mentionMatches = [];
 
     this.root.innerHTML = `
-      <div class="view-head capsule-header" id="g-head"></div>
+      <div class="view-head capsule-header" id="g-head" ${this.task ? "hidden" : ""}></div>
       <div class="chat-body" id="g-scroll"><div class="chat-inner" id="g-inner"></div></div>
       <button class="btn-scroll-bottom" id="btn-scroll-bottom" type="button" aria-label="回到底部" hidden>
         <span class="scroll-btn-arrow"><svg viewBox="0 0 20 20"><path d="M10 4v12m0 0 4-4m-4 4-4-4"/></svg></span>
@@ -313,10 +314,10 @@ export class GroupView {
         <div class="composer-inner" id="g-composer-inner">
           <div class="composer floating-dock" id="g-composer">
             <div class="composer-attachments" id="composer-attachments" hidden></div>
-            <textarea id="g-input" rows="1" aria-label="群聊消息" placeholder="给群主下达任务，或 @成员 直接对话"></textarea>
+            <textarea id="g-input" rows="1" aria-label="${this.task ? "补充任务要求" : "群聊消息"}" placeholder="${this.task ? "补充要求或请团队继续完善…" : "给群主下达任务，或 @成员 直接对话"}"></textarea>
             <div class="composer-bar">
               <div class="composer-bar-left">
-                <button class="composer-btn" id="btn-attach" type="button" title="添加附件" aria-label="添加附件">${ICONS.paperclip}</button>
+                <button class="composer-btn" id="btn-attach" type="button" title="添加附件" aria-label="添加附件" ${this.task ? "hidden" : ""}>${ICONS.paperclip}</button>
                 <button class="composer-btn" id="g-plus" type="button" title="快捷动作" aria-label="快捷动作">${ICONS.spark}</button>
                 <span class="composer-policy-pill" id="composer-policy" title="上下文策略">
                   <span class="policy-dot"></span><span class="policy-text">共享全文</span>
@@ -365,7 +366,7 @@ export class GroupView {
     this.update(true);
     if (this.unsub) this.unsub();
     this.unsub = subscribe(() => this.update());
-    loadRoomQuiet(this.roomId);
+    if (!this.task) loadRoomQuiet(this.roomId);
     refreshEvidence(this.roomId).catch(() => {});
   }
 
@@ -787,7 +788,7 @@ export class GroupView {
   update(force = false) {
     const room = state.roomById[this.roomId];
     if (!room) return;
-    this.renderHead(room);
+    if (!this.task) this.renderHead(room);
     this.renderTimeline(room, force);
     this.syncSendButtonState();
   }

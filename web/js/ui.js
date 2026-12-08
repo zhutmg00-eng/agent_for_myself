@@ -50,6 +50,7 @@ export const ICONS = {
   terminal: `<svg viewBox="0 0 20 20"><path d="m4.8 6.4 3.8 3.6-3.8 3.6M10.4 13.6h4.8"/></svg>`,
   stop: `<svg viewBox="0 0 20 20"><rect x="5.5" y="5.5" width="9" height="9" rx="1.6" fill="currentColor" stroke="none"/></svg>`,
   arrowUp: `<svg viewBox="0 0 20 20"><path d="M10 15.5V5m0 0-4 4m4-4 4 4"/></svg>`,
+  download: `<svg viewBox="0 0 20 20"><path d="M10 3.5v9m0 0-3.2-3.2m3.2 3.2 3.2-3.2M4 13v2.2c0 .7.5 1.3 1.3 1.3h9.4c.8 0 1.3-.6 1.3-1.3V13"/></svg>`,
   plug: `<svg viewBox="0 0 20 20"><path d="M7.5 3.5v4m5-4v4M5.2 7.5h9.6v2.2a4.8 4.8 0 0 1-9.6 0V7.5ZM10 14.5v2.5"/></svg>`,
   puzzle: `<svg viewBox="0 0 20 20"><path d="M8.5 3.8a1.5 1.5 0 1 1 3 0V5h3.2a1.3 1.3 0 0 1 1.3 1.3v3.2h-1.2a1.5 1.5 0 1 0 0 3H16v3.2a1.3 1.3 0 0 1-1.3 1.3H5.3A1.3 1.3 0 0 1 4 15.7v-3.2h1.2a1.5 1.5 0 1 0 0-3H4V6.3A1.3 1.3 0 0 1 5.3 5h3.2V3.8Z"/></svg>`,
   hardDrive: `<svg viewBox="0 0 20 20"><rect x="3" y="11.2" width="14" height="5.3" rx="1.5"/><path d="M4.2 11.2 6.2 4.8A1.4 1.4 0 0 1 7.5 3.8h5a1.4 1.4 0 0 1 1.3 1l2 6.4"/><circle cx="13.5" cy="13.8" r="0.8" fill="currentColor" stroke="none"/><circle cx="10.8" cy="13.8" r="0.8" fill="currentColor" stroke="none"/></svg>`,

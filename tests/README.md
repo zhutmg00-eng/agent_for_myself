@@ -13,6 +13,7 @@ node --test tests/store.test.mjs tests/room.test.mjs
 | `store.test.mjs`、`files.test.mjs` | SQLite 往返、群文件与稳定的 `file_id` |
 | `room.test.mjs`、`manager.test.mjs` | 回合编排、成员权限、建群和恢复 |
 | `local_http_boundary.test.mjs` | 回环服务边界、SSE 补发和当前群聊回合取消 |
+| `workbench_tasks.test.mjs` | 任务预设、项目绑定、资料保存、防重复提交、下载、验收与重启恢复 |
 | `approval.test.mjs` | 默认策略、作用域、裁决与审计、硬阻断规则 |
 | `layout_shell.test.mjs`、`chat_feed_composer.test.mjs` | 前端布局、群聊及输入框交互 |
 

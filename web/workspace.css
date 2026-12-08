@@ -417,3 +417,29 @@
 @media (max-width: 600px) {
   .task-compose-foot .task-model:not(:empty) { display: block; order: 1; flex: 0 0 100%; padding-inline: 4px; }
 }
+
+/* Model connection settings. Keep inputs usable when the modal narrows. */
+.provider-settings .set-row > :is(.input,.select) { width: min(48%, 330px); min-width: 0; }
+.provider-settings .set-row .set-copy { min-width: 0; }
+.provider-settings input[readonly] { color: var(--text-2); background: var(--surface-2); }
+.provider-actions {
+  border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center;
+  gap: 8px 16px; justify-content: flex-end; padding: 10px 13px;
+}
+.provider-actions label:not([hidden]) { display: flex; align-items: center; gap: 6px; margin-right: auto; color: var(--text-2); }
+.provider-actions label[hidden] { display: none; }
+.provider-feedback { margin: 8px 0; overflow-wrap: anywhere; }
+.provider-feedback:empty { display: none; }
+.provider-feedback.is-error { color: var(--red); }
+.provider-feedback + .set-card { margin-top: 9px; }
+.provider-settings :is(button,input,select):focus-visible { outline: 2px solid var(--data); outline-offset: 2px; }
+@media (max-width: 740px) {
+  .provider-settings .set-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
+  .provider-settings .set-row > :is(.input,.select) { width: 100%; }
+}
+
+@media (max-width: 780px) {
+  .settings-modal .settings-nav { flex: 0 0 auto; scrollbar-width: thin; }
+  .settings-modal .settings-nav button { flex: 0 0 auto; min-height: 40px; white-space: nowrap; }
+  .provider-actions :is(button,label) { min-height: 40px; }
+}

@@ -1,26 +1,16 @@
-/**
- * Model runtime + gateway model catalog.
- *
- * At startup we probe the configured OpenAI/Anthropic-compatible gateway
- * (default `http://127.0.0.1:3425/v1`), recognise every model family it
- * exposes (Claude, OpenAI, Gemini, DeepSeek, Qwen, Kimi, GLM, Hunyuan,
- * MiniMax, Llama, Mistral, Grok, custom models...), write `.pi-agent/models.json`
- * for pi (provider `magpie`), and build a live `ModelRuntime` on top of it.
- *
- * When the user changes gateway URL, refreshes `/api/models`, or assigns a
- * specific model to any group member, the runtime re-probes / registers the
- * model and reloads `ModelRuntime` so sessions use the exact selected model.
- */
+/** Direct provider discovery and a credential-bound, in-memory pi model runtime. */
 import fs from "node:fs";
 import path from "node:path";
 import { DIRS, GATEWAY_URL, GATEWAY_ORIGIN, DEFAULT_MODEL, assertNotC, ensureDirs } from "../config.js";
 import { createLogger } from "../log.js";
 import { loadPi } from "./pi.js";
+import { isLoopbackUrl, normalizeProviderSettings } from "./provider_config.js";
+export { normalizeProviderSettings, PROVIDER_ENDPOINTS } from "./provider_config.js";
 
 const log = createLogger("engine.runtime");
 
 export const PROVIDER_ID = "magpie";
-export const PROVIDER_NAME = "Magpie Gateway";
+export const PROVIDER_NAME = "AgentFusion Model API";
 export const DEFAULT_GATEWAY_MODEL = DEFAULT_MODEL;
 export const MODELS_FILE = path.join(DIRS.sharedAgent, "models.json");
 export const AUTH_FILE = path.join(DIRS.sharedAgent, "auth.json");
@@ -249,10 +239,10 @@ function normalizeGatewayBaseUrl(url) {
 }
 
 /** api + baseUrl a gateway model must use inside pi's models.json. */
-export function providerTransportFor(id, gatewayUrl = GATEWAY_URL) {
+export function providerTransportFor(id, gatewayUrl = GATEWAY_URL, localCompat = isLoopbackUrl(gatewayUrl)) {
   const base = normalizeGatewayBaseUrl(gatewayUrl);
   const origin = originFromGatewayUrl(base);
-  if (isAnthropicModel(id)) return { api: "anthropic-messages", baseUrl: origin };
+  if (localCompat && isAnthropicModel(id)) return { api: "anthropic-messages", baseUrl: origin };
   return { api: "openai-completions", baseUrl: base };
 }
 
@@ -263,11 +253,11 @@ export function providerTransportFor(id, gatewayUrl = GATEWAY_URL) {
  * @param {number} index
  * @param {string} [gatewayUrl]
  */
-export function normalizeModel(raw, index = 0, gatewayUrl = GATEWAY_URL) {
+export function normalizeModel(raw, index = 0, gatewayUrl = GATEWAY_URL, localCompat = isLoopbackUrl(gatewayUrl)) {
   const obj = typeof raw === "string" ? { id: raw } : (raw && typeof raw === "object" ? raw : null);
   const id = String(obj?.id || obj?.model || obj?.name || "").trim();
   if (!id) return null;
-  const transport = providerTransportFor(id, gatewayUrl);
+  const transport = providerTransportFor(id, gatewayUrl, localCompat);
   const meta = inferModelMeta(id, obj);
   return {
     ...obj,
@@ -297,7 +287,7 @@ export function buildModelsJson(models, gatewayUrl = GATEWAY_URL) {
   const entries = (models || [])
     .filter((m) => m && m.id)
     .map((m) => {
-      const transport = providerTransportFor(m.id, base);
+      const transport = m.api ? { api: m.api, baseUrl: m.baseUrl } : providerTransportFor(m.id, base);
       const entry = {
         id: m.id,
         name: m.display_name || m.name || m.id,
@@ -320,13 +310,12 @@ export function buildModelsJson(models, gatewayUrl = GATEWAY_URL) {
         name: PROVIDER_NAME,
         baseUrl: base,
         api: "openai-completions",
-        apiKey: "magpie-local",
-        compat: {
+        ...(isLoopbackUrl(base) ? { compat: {
           sendSessionAffinityHeaders: true,
           supportsCacheControlOnTools: true,
           supportsLongCacheRetention: true,
           supportsUsageInStreaming: true,
-        },
+        } } : {}),
         models: [...entries].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
       },
     },
@@ -356,6 +345,7 @@ export function readModelsFile(gatewayUrl = GATEWAY_URL) {
   }
   const provider = doc?.providers?.[PROVIDER_ID] || Object.values(doc?.providers || {})[0];
   const fileBase = provider?.baseUrl || gatewayUrl;
+  if (normalizeGatewayBaseUrl(fileBase) !== normalizeGatewayBaseUrl(gatewayUrl)) return { models: [], error: "models.json belongs to a different endpoint" };
   const rawList = Array.isArray(provider?.models) ? provider.models : [];
   const models = rawList
     .map((m, i) =>
@@ -387,57 +377,68 @@ function extractModelList(body) {
   return [];
 }
 
-/**
- * Probe the gateway model catalog.
- * @param {{url?:string, timeoutMs?:number, fetchImpl?:Function}} [opts]
- * @returns {Promise<{ok:boolean, url:string, models:object[], error?:string, ms:number}>}
- */
 export async function fetchGatewayModels(opts = {}) {
-  const url = normalizeGatewayBaseUrl(opts.url || GATEWAY_URL);
-  const endpoint = url.endsWith("/models") ? url : `${url}/models`;
-  const timeoutMs = Number(opts.timeoutMs || 8000);
+  const started = Date.now();
+  let endpoint = "";
+  const result = (models, error, extra = {}) => ({ ok: models.length > 0, url: endpoint, models, error, ms: Date.now() - started, ...extra });
+  let config;
+  try { config = normalizeProviderSettings(opts); } catch (err) { return result([], err.message); }
+  const { provider, gatewayUrl, apiKey, loopback } = config;
+  endpoint = `${gatewayUrl}/models`;
+  if (!apiKey && !loopback) return result([], "API key is required");
+  const timeoutMs = opts.timeoutMs || 8000;
   const doFetch = opts.fetchImpl || globalThis.fetch;
-  const startedAt = Date.now();
-  if (typeof doFetch !== "function") {
-    return { ok: false, url: endpoint, models: [], error: "fetch is unavailable", ms: 0 };
-  }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  if (typeof doFetch !== "function") return result([], "fetch is unavailable");
+  const signal = AbortSignal.timeout(timeoutMs);
+  const fetchJson = async (target, authHeaders) => {
+    const response = await doFetch(target, { headers: { accept: "application/json", ...authHeaders }, redirect: "error", signal });
+    return { status: response.status, ok: response.ok, body: response.ok ? await response.json() : null };
+  };
   try {
-    const res = await doFetch(endpoint, {
-      headers: { accept: "application/json", "user-agent": "AgentFusion/0.1" },
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      return { ok: false, url: endpoint, models: [], error: `HTTP ${res.status}`, ms: Date.now() - startedAt };
+    let { status, ok, body } = await fetchJson(endpoint, apiKey ? { authorization: `Bearer ${apiKey}` } : {});
+    let raw = extractModelList(body);
+    let native = false;
+    if (provider === "gemini" && apiKey && ((!ok && [400, 401, 403, 404, 405, 501].includes(status)) || (ok && !raw.length))) {
+      native = true;
+      const target = new URL("https://generativelanguage.googleapis.com/v1beta/models");
+      const seenTokens = new Set();
+      raw = [];
+      for (let page = 0; page < 20; page++) {
+        ({ status, ok, body } = await fetchJson(String(target), { "x-goog-api-key": apiKey }));
+        if (!ok) break;
+        raw.push(...extractModelList(body));
+        const token = body?.nextPageToken;
+        if (!token) break;
+        if (typeof token !== "string" || token.includes(apiKey) || seenTokens.has(token)) return result([], "Invalid API pagination");
+        if (page === 19) return result([], "Model catalog exceeds the page limit");
+        seenTokens.add(token);
+        target.searchParams.set("pageToken", token);
+      }
     }
-    const body = await res.json();
-    const list = extractModelList(body);
-    const seen = new Set();
-    const models = [];
-    for (let i = 0; i < list.length; i += 1) {
-      const m = normalizeModel(list[i], i, url);
-      if (!m || seen.has(m.id)) continue;
-      seen.add(m.id);
-      models.push(m);
+    if (!ok) return result([], `HTTP ${status}`, { status });
+    const models = [], ids = new Set();
+    for (const row of raw) {
+      const m = typeof row === "string" ? { id: row } : row;
+      if (!m || typeof m !== "object") continue;
+      if (native && !(Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))) continue;
+      let id = String(m.id || m.model || m.name || "").trim();
+      if (provider === "gemini") id = id.replace(/^models\//, "");
+      if (!id || id.length > 256 || /[\x00-\x20\x7f]/.test(id) || ids.has(id) || (apiKey && id.includes(apiKey))) continue;
+      if (!loopback && /(?:^|[/_-])(?:embedding|embed|rerank|moderation|tts|whisper|image|imagen|veo|dall-e|realtime|video|audio)(?:$|[-_.\d])/i.test(id)) continue;
+      ids.add(id);
+      const safe = (v) => typeof v === "string" && (!apiKey || !v.includes(apiKey)) ? v : undefined;
+      models.push({ ...normalizeModel({
+        id, display_name: safe(m.display_name || m.displayName), owned_by: safe(m.owned_by),
+        reasoning: typeof m.reasoning === "boolean" ? m.reasoning : undefined,
+        context_length: Number(m.context_length || m.contextWindow || m.inputTokenLimit) || undefined,
+        max_output_tokens: Number(m.max_output_tokens || m.maxTokens || m.outputTokenLimit) || undefined,
+        modalities: { input: Array.isArray(m.modalities?.input) ? m.modalities.input.filter((i) => ["text", "image"].includes(i)) : undefined },
+        tool_call: typeof m.tool_call === "boolean" ? m.tool_call : undefined,
+      }, models.length, gatewayUrl, loopback && !apiKey), source: "catalog" });
     }
-    return {
-      ok: models.length > 0,
-      url: endpoint,
-      models,
-      error: models.length ? undefined : "empty catalog",
-      ms: Date.now() - startedAt,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      url: endpoint,
-      models: [],
-      error: err?.name === "AbortError" ? `timeout after ${timeoutMs}ms` : String(err?.message || err),
-      ms: Date.now() - startedAt,
-    };
-  } finally {
-    clearTimeout(timer);
+    return result(models, models.length ? undefined : "empty catalog", { status });
+  } catch {
+    return result([], signal.aborted ? `timeout after ${timeoutMs}ms` : "Model catalog request failed");
   }
 }
 
@@ -467,242 +468,211 @@ function stripProvider(id) {
   return s.startsWith(`${PROVIDER_ID}/`) ? s.slice(PROVIDER_ID.length + 1) : s;
 }
 
-/**
- * Create the engine singleton used by rooms/bots/API.
- * @param {{store?:object, gatewayUrl?:string, defaultModel?:string, skipGateway?:boolean, fetchImpl?:Function}} [opts]
- */
+// The SDK accepts a per-request fetch. Bind both the model and the network request
+// to the selected endpoint, and never hand vendor error bodies to session/logging code.
+function boundRuntime(runtime, gatewayUrl) {
+  const expected = gatewayUrl + "/chat/completions";
+  const lockedFetch = async (input, init) => {
+    const url = typeof input === "string" || input instanceof URL ? String(input) : input.url;
+    if (url !== expected) throw new Error("Model request is outside the configured endpoint");
+    const response = await globalThis.fetch(input, { ...init, redirect: "error" });
+    if (response.ok) return response;
+    // Some gateways echo headers or the entire request in an error body.
+    await response.body?.cancel().catch(() => {});
+    return new Response(null, { status: response.status, headers: { "content-type": "application/json" } });
+  };
+  const traffic = new Set(["stream", "streamSimple", "complete", "completeSimple"]);
+  return new Proxy(runtime, {
+    get(target, name) {
+      const fn = Reflect.get(target, name);
+      if (typeof fn !== "function") return fn;
+      if (!traffic.has(name)) return fn.bind(target);
+      return (model, context, options) => {
+        const current = model?.provider === PROVIDER_ID ? target.getModel(PROVIDER_ID, model.id) : undefined;
+        if (!current || model.baseUrl !== gatewayUrl) throw new Error("Model is not registered for the active API connection");
+        const { apiKey, env, headers, transformHeaders, fetch, ...rest } = options || {};
+        return fn.call(target, current, context, { ...rest, fetch: lockedFetch });
+      };
+    },
+  });
+}
+
+// This store deliberately has no backing file and does not consult the process environment.
+const noStoredCredentials = {
+  async read() { return undefined; },
+  async list() { return []; },
+  async modify() { throw new Error("Stored credentials are unavailable in the model runtime"); },
+  async delete() {},
+};
+
 export async function createEngine(opts = {}) {
   ensureDirs();
-  const { ModelRuntime } = await loadPi();
-
-  let activeGatewayUrl = normalizeGatewayBaseUrl(opts.gatewayUrl || GATEWAY_URL);
-  let activeDefaultModelId = stripProvider(opts.defaultModel || DEFAULT_MODEL) || DEFAULT_MODEL;
-  let gatewayStatus;
+  const pi = await loadPi();
+  const { ModelRuntime } = pi;
+  let config = normalizeProviderSettings(opts);
+  let selected = stripProvider(opts.defaultModel);
   let models = [];
+  let revision = 0;
+  let modelRuntime;
 
-  if (!opts.skipGateway) {
-    const probe = await fetchGatewayModels({ url: activeGatewayUrl, fetchImpl: opts.fetchImpl });
-    gatewayStatus = {
-      ok: probe.ok,
-      url: probe.url,
-      models: probe.models.length,
-      ms: probe.ms,
-      ...(probe.error ? { error: probe.error } : {}),
-    };
-    if (probe.ok) {
-      models = probe.models;
-      try {
-        writeModelsJson(models, activeGatewayUrl);
-      } catch (err) {
-        log.error("failed to write models.json", err?.message || err);
-      }
-    } else {
-      log.warn(`gateway unavailable (${probe.error}); falling back to ${MODELS_FILE}`);
-    }
-  } else {
-    gatewayStatus = {
-      ok: false,
-      url: `${activeGatewayUrl}/models`,
-      models: 0,
-      error: "gateway probe skipped",
-    };
-  }
-
-  if (!models.length) {
-    const fromFile = readModelsFile(activeGatewayUrl);
-    models = fromFile.models;
-    if (!models.length) {
-      models = seedMinimalModels(activeGatewayUrl);
-      try {
-        writeModelsJson(models, activeGatewayUrl);
-      } catch (err) {
-        log.error("failed to seed models.json", err?.message || err);
-      }
-    }
-  }
-
-  // Ensure any persisted bot model overrides are also registered in models.json
-  try {
-    const storedBots = opts.store?.listBots?.() || [];
-    const existingIds = new Set(models.map((m) => m.id));
-    let added = false;
-    for (const bot of storedBots) {
-      const mId = stripProvider(bot?.model);
-      if (mId && !existingIds.has(mId)) {
-        const norm = normalizeModel({ id: mId }, models.length, activeGatewayUrl);
-        if (norm) {
-          models.push(norm);
-          existingIds.add(mId);
-          added = true;
-        }
-      }
-    }
-    if (activeDefaultModelId && !existingIds.has(activeDefaultModelId)) {
-      const norm = normalizeModel({ id: activeDefaultModelId }, models.length, activeGatewayUrl);
-      if (norm) {
-        models.push(norm);
-        added = true;
-      }
-    }
-    if (added) writeModelsJson(models, activeGatewayUrl);
-  } catch {
-    /* ignore */
-  }
-
-  async function buildRuntime() {
-    return ModelRuntime.create({
-      authPath: assertNotC(AUTH_FILE, "auth.json"),
-      modelsPath: assertNotC(MODELS_FILE, "models.json"),
-      allowModelNetwork: false,
-      refreshOnCreate: true,
-    });
-  }
-
-  let modelRuntime = await buildRuntime();
-
-  function defaultModelRef() {
-    const pref = modelRuntime.getModel(PROVIDER_ID, stripProvider(activeDefaultModelId));
-    if (pref) return pref;
-    const fallbackPref = modelRuntime.getModel(PROVIDER_ID, stripProvider(DEFAULT_MODEL));
-    if (fallbackPref) return fallbackPref;
-    const first = models.find((m) => modelRuntime.getModel(PROVIDER_ID, m.id));
-    return first ? modelRuntime.getModel(PROVIDER_ID, first.id) : undefined;
-  }
-
-  /** Resolve a model id (full gateway id, `magpie/<id>` or bare suffix). */
+  const legacyLocal = (c) => c.loopback && !c.apiKey;
+  const manualModel = (id, list, c) => {
+    const wanted = stripProvider(id);
+    if (!wanted || !/^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,199}$/.test(wanted) ||
+        (c.apiKey && wanted.includes(c.apiKey))) return null;
+    const found = list.find((m) => m.id === wanted);
+    return found || { ...normalizeModel({ id: wanted }, list.length, c.gatewayUrl, legacyLocal(c)), source: "manual" };
+  };
+  const modelRef = (id) => id ? modelRuntime?.getModel(PROVIDER_ID, id) : undefined;
+  const defaultModelRef = () => modelRef(selected) ||
+    (legacyLocal(config) && modelRef(DEFAULT_MODEL)) ||
+    (models[0] && modelRef(models[0].id));
   function getModel(id) {
     const wanted = stripProvider(id);
     if (!wanted) return defaultModelRef();
-    const direct = modelRuntime.getModel(PROVIDER_ID, wanted);
-    if (direct) return direct;
-    const suffixHit = models.find((m) => m.id === wanted || m.id.split("/").pop() === wanted);
-    if (suffixHit) {
-      const m = modelRuntime.getModel(PROVIDER_ID, suffixHit.id);
-      if (m) return m;
-    }
-    const prefixHit = models.find((m) => wanted.startsWith(`${m.id}/`) || m.id.endsWith(`/${wanted}`));
-    if (prefixHit) {
-      const m = modelRuntime.getModel(PROVIDER_ID, prefixHit.id);
-      if (m) return m;
-    }
-    return defaultModelRef();
+    const direct = modelRef(wanted);
+    if (direct || !legacyLocal(config)) return direct;
+    const alias = models.find((m) => m.id.split("/").pop() === wanted);
+    return alias ? modelRef(alias.id) : defaultModelRef();
   }
 
-  /** Ensure an explicit model ID is present in models.json + live ModelRuntime. */
-  async function ensureModel(id) {
-    const wanted = stripProvider(id);
-    if (!wanted) return defaultModelRef();
-    const existing = modelRuntime.getModel(PROVIDER_ID, wanted);
-    if (existing) return existing;
-    if (!models.some((m) => m.id === wanted)) {
-      const norm = normalizeModel({ id: wanted }, models.length, activeGatewayUrl);
-      if (norm) models = [...models, norm];
-      engine.models = models;
-    }
-    try {
-      writeModelsJson(models, activeGatewayUrl);
-      modelRuntime = await buildRuntime();
-      engine.modelRuntime = modelRuntime;
-      engine.defaultModel = defaultModelRef();
-    } catch (err) {
-      log.warn("ensureModel: runtime refresh failed", err?.message || err);
-    }
-    return getModel(wanted);
+  async function revoke(runtime) {
+    if (!runtime) return;
+    runtime.unregisterProvider(PROVIDER_ID);
+    await runtime.removeRuntimeApiKey(PROVIDER_ID);
   }
-
-  async function setDefaultModel(id) {
-    const wanted = stripProvider(id);
-    if (!wanted) return engine.defaultModel;
-    activeDefaultModelId = wanted;
-    const resolved = await ensureModel(wanted);
-    engine.defaultModel = resolved || defaultModelRef();
-    engine.defaultModelId = engine.defaultModel?.id || wanted;
-    return engine.defaultModel;
+  async function buildRuntime(next, list) {
+    const runtime = await ModelRuntime.create({
+      credentials: noStoredCredentials,
+      modelsPath: null,
+      allowModelNetwork: false,
+      refreshOnCreate: false,
+    });
+    if (list.length && (next.apiKey || next.loopback)) {
+      const definition = buildModelsJson(list, next.gatewayUrl).providers[PROVIDER_ID];
+      if (next.apiKey) delete definition.compat;
+      if (next.provider === "gemini") {
+        definition.compat = {
+          supportsStore: false,
+          supportsDeveloperRole: false,
+          supportsReasoningEffort: false,
+          maxTokensField: "max_tokens",
+        };
+      }
+      runtime.registerProvider(PROVIDER_ID, definition);
+      await runtime.setRuntimeApiKey(PROVIDER_ID, next.apiKey || "agentfusion-loopback");
+    }
+    return next.apiKey ? boundRuntime(runtime, next.gatewayUrl) : runtime;
   }
-
-  const defaultModel = defaultModelRef();
-  if (!defaultModel) log.error(`no model could be resolved from ${MODELS_FILE}`);
-
+  function persistCatalog() {
+    try { writeModelsJson(models, config.gatewayUrl); }
+    catch { log.warn("Could not write the local model catalog"); }
+  }
+  function publish(runtime, list) {
+    modelRuntime = runtime;
+    models = list;
+    engine.modelRuntime = runtime;
+    engine.models = list;
+    engine.defaultModel = defaultModelRef();
+    engine.defaultModelId = engine.defaultModel?.id || "";
+  }
+  async function refresh(settings, initial = false) {
+    const rev = ++revision;
+    const previous = config;
+    const nextUrl = settings.gatewayUrl || settings.url;
+    const nextProvider = settings.provider || (nextUrl && nextUrl !== previous.gatewayUrl ? undefined : previous.provider);
+    const proposed = normalizeProviderSettings({ provider: nextProvider, gatewayUrl: nextUrl || (!settings.provider || nextProvider === previous.provider ? previous.gatewayUrl : undefined) });
+    const same = proposed.provider === previous.provider && proposed.gatewayUrl === previous.gatewayUrl;
+    const next = normalizeProviderSettings({ ...proposed, apiKey: Object.hasOwn(settings, "apiKey") ? settings.apiKey : (same ? previous.apiKey : "") });
+    const changed = !same || next.apiKey !== previous.apiKey;
+    config = next;
+    engine.gatewayUrl = next.gatewayUrl;
+    engine.provider = next.provider;
+    if (changed) {
+      selected = "";
+      const old = modelRuntime;
+      const retired = [...retiredRuntimes].map((entry) => entry.deref());
+      retiredRuntimes.clear();
+      publish(undefined, []);
+      await Promise.all([old, ...retired].map(revoke));
+    }
+    if (rev !== revision) return engine.gatewayStatus;
+    if (Object.hasOwn(settings, "model")) selected = stripProvider(settings.model);
+    const probe = initial && opts.skipGateway
+      ? { ok: false, models: [], url: `${next.gatewayUrl}/models`, error: "gateway probe skipped" }
+      : await fetchGatewayModels({ ...next, fetchImpl: settings.fetchImpl || opts.fetchImpl });
+    if (rev !== revision) return engine.gatewayStatus;
+    let list = probe.ok ? [...probe.models] : !changed ? [...models] : [];
+    if (legacyLocal(next)) {
+      if (!list.length) list = readModelsFile(next.gatewayUrl).models;
+      if (!list.length) list = seedMinimalModels(next.gatewayUrl);
+      for (const id of [selected, ...(opts.store?.listBots?.() || []).map((bot) => bot?.model)]) {
+        const entry = manualModel(id, list, next);
+        if (entry && !list.includes(entry)) list.push(entry);
+      }
+    } else if (next.apiKey && Object.hasOwn(settings, "model") && selected) {
+      const entry = manualModel(selected, list, next);
+      if (entry && !list.includes(entry)) list.push(entry);
+    } else if (next.apiKey && selected) {
+      // Preserve only explicitly registered models; do not resurrect persisted legacy bot IDs.
+      const prior = models.find((m) => m.id === selected && m.source === "manual");
+      if (prior && !list.some((m) => m.id === selected)) list.push(prior);
+    }
+    // Unchanged selections can keep the existing SDK runtime when the catalog did not change.
+    const sameList = modelRuntime && !changed && JSON.stringify(list) === JSON.stringify(models);
+    if (!sameList) {
+      const updatedRuntime = await buildRuntime(next, list);
+      if (rev !== revision) {
+        await revoke(updatedRuntime);
+        return engine.gatewayStatus;
+      }
+      // A same-endpoint catalog refresh does not change credentials. Existing sessions can
+      // finish with their unchanged runtime until the next connection settings change.
+      if (modelRuntime) retiredRuntimes.add(new WeakRef(modelRuntime));
+      publish(updatedRuntime, list);
+      persistCatalog();
+    } else publish(modelRuntime, list);
+    engine.gatewayStatus = { ok: probe.ok, url: probe.url, models: probe.models.length, ms: probe.ms,
+      ...(probe.error ? { error: probe.error } : {}), ...(probe.status ? { status: probe.status } : {}),
+    };
+    return engine.gatewayStatus;
+  }
+  const retiredRuntimes = new Set();
   const engine = {
-    pi: await loadPi(),
-    modelRuntime,
-    models,
-    getModel,
-    ensureModel,
-    setDefaultModel,
-    defaultModel,
-    defaultModelId: defaultModel?.id || activeDefaultModelId,
-    gatewayUrl: activeGatewayUrl,
-    gatewayStatus,
-    modelsFile: MODELS_FILE,
-    provider: PROVIDER_ID,
-    /** Re-probe the gateway, rewrite models.json, and refresh live ModelRuntime. */
-    async reloadModels(reloadOpts = {}) {
-      if (reloadOpts?.url && String(reloadOpts.url).trim()) {
-        activeGatewayUrl = normalizeGatewayBaseUrl(reloadOpts.url);
-        engine.gatewayUrl = activeGatewayUrl;
+    pi, models, getModel, modelsFile: MODELS_FILE, provider: config.provider,
+    gatewayUrl: config.gatewayUrl, gatewayStatus: {},
+    reloadModels: refresh,
+    async ensureModel(id) {
+      const wanted = stripProvider(id);
+      if (!wanted) return defaultModelRef();
+      const existing = modelRef(wanted);
+      if (existing || !legacyLocal(config)) return existing;
+      const entry = manualModel(wanted, models, config);
+      if (!entry) return undefined;
+      const rev = revision, active = config, list = [...models, entry];
+      const runtime = await buildRuntime(active, list);
+      if (rev !== revision) {
+        await revoke(runtime);
+        return undefined;
       }
-      const probe = await fetchGatewayModels({
-        url: activeGatewayUrl,
-        fetchImpl: reloadOpts?.fetchImpl || opts.fetchImpl,
-      });
-      if (probe.ok) {
-        // Keep any custom user-assigned models that might not be listed by the gateway
-        const probedIds = new Set(probe.models.map((m) => m.id));
-        const customExtras = [];
-        try {
-          const storedBots = opts.store?.listBots?.() || [];
-          for (const bot of storedBots) {
-            const mId = stripProvider(bot?.model);
-            if (mId && !probedIds.has(mId)) {
-              const norm = normalizeModel({ id: mId }, probe.models.length + customExtras.length, activeGatewayUrl);
-              if (norm) {
-                customExtras.push(norm);
-                probedIds.add(mId);
-              }
-            }
-          }
-        } catch {
-          /* ignore */
-        }
-        models = [...probe.models, ...customExtras];
-        engine.models = models;
-        try {
-          writeModelsJson(models, activeGatewayUrl);
-          modelRuntime = await buildRuntime();
-          engine.modelRuntime = modelRuntime;
-          engine.defaultModel = defaultModelRef();
-          engine.defaultModelId = engine.defaultModel?.id || activeDefaultModelId;
-        } catch (err) {
-          log.warn("reloadModels: write/refresh failed", err?.message || err);
-        }
-      } else if (reloadOpts?.url) {
-        // Even if probe fails after a gateway URL change, update models.json baseUrl
-        try {
-          writeModelsJson(models, activeGatewayUrl);
-          modelRuntime = await buildRuntime();
-          engine.modelRuntime = modelRuntime;
-        } catch (err) {
-          log.warn("reloadModels: fallback baseUrl update failed", err?.message || err);
-        }
-      }
-      engine.gatewayStatus = {
-        ok: probe.ok,
-        url: probe.url,
-        models: models.length,
-        ms: probe.ms,
-        ...(probe.error ? { error: probe.error } : {}),
-      };
-      return engine.gatewayStatus;
+      if (modelRuntime) retiredRuntimes.add(new WeakRef(modelRuntime));
+      publish(runtime, list);
+      persistCatalog();
+      return modelRef(wanted);
+    },
+    async setDefaultModel(id) {
+      const wanted = stripProvider(id);
+      if (!wanted) return engine.defaultModel;
+      const resolved = await engine.ensureModel(wanted);
+      if (!resolved) return undefined;
+      selected = wanted;
+      engine.defaultModel = resolved;
+      engine.defaultModelId = wanted;
+      return resolved;
     },
   };
-
-  log.info(
-    `engine ready: ${models.length} models, default=${engine.defaultModelId}, gateway=${
-      gatewayStatus.ok ? "online" : `offline (${gatewayStatus.error})`
-    }`,
-  );
+  await refresh(opts, true);
+  log.info(`engine ready: ${models.length} registered models; catalog ${engine.gatewayStatus.ok ? "available" : "unavailable"}`);
   return engine;
 }
-
 export default createEngine;

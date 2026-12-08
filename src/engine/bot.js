@@ -34,6 +34,7 @@ import {
   PrefixCacheTracker,
   PrefixReusingCompactor,
 } from "./cache_optimizer.js";
+import { supportsPromptCacheKey } from "./provider_config.js";
 import {
   FileReadTracker,
   ToolLoopGuard,
@@ -396,7 +397,9 @@ export class BotRunner {
 
   /** Lazily create the underlying pi AgentSession. */
   async ensureSession() {
-    if (this.session) return this.session;
+    const desired = this.engine?.getModel?.(this.bot.model) || this.engine?.defaultModel;
+    if (this.session && this._sessionRuntime === this.engine?.modelRuntime && this.session.model?.id === desired?.id) return this.session;
+    if (this.session) this.resetSession();
     if (this._disposed) throw new Error(`BotRunner(${this.botId}) is disposed`);
     if (this._creating) return this._creating;
     this._creating = this._createSession();
@@ -424,6 +427,7 @@ export class BotRunner {
     }
 
     const model = this.engine?.getModel?.(this.bot.model) || this.engine?.defaultModel;
+    const runtime = this.engine?.modelRuntime;
     if (!model) throw new Error("no model available: engine has no resolvable default model");
 
     const settingsManager = pi.SettingsManager.create(cwd, this.agentDir);
@@ -505,6 +509,7 @@ export class BotRunner {
         sessionKey,
         modelId: model.id,
         supportsLongTtl: Boolean(model.compat?.supportsLongCacheRetention),
+        supportsPromptCacheKey: supportsPromptCacheKey(model.baseUrl),
         tracker: cacheTracker,
         compactor,
         onMetrics: reportCacheMetrics,
@@ -538,7 +543,7 @@ export class BotRunner {
     const { session } = await pi.createAgentSession({
       cwd,
       agentDir: this.agentDir,
-      modelRuntime: this.engine.modelRuntime,
+      modelRuntime: runtime,
       model,
       settingsManager,
       sessionManager,
@@ -554,6 +559,11 @@ export class BotRunner {
       onMetric: reportToolAccuracy,
     });
 
+    if (runtime !== this.engine.modelRuntime) {
+      session.dispose?.();
+      throw new Error("模型连接刚刚切换，请重试。");
+    }
+    this._sessionRuntime = runtime;
     this.session = session;
     this.loader = loader;
     this._extensions = extensions;

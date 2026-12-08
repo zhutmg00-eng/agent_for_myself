@@ -17,7 +17,9 @@
 | `GET /api/approvals` | 当前审批模式、待审批请求及统计 |
 | `GET /api/events` | SSE，接收实时消息、工具、房间和审批事件 |
 | `GET /api/thread/:id/events?after_seq=0&limit=500` | 按线程读取事件记录，房间线程 ID 为 `room:<roomId>` |
-| `GET /api/models?refresh=1` | 重新探测模型网关并读取模型目录 |
+| `GET /api/settings`、`PUT /api/settings` | 读取或修改设置；API 密钥仅可写，读取只返回状态 |
+| `GET /api/models?refresh=1` | 重新探测当前模型端点并读取账户模型目录 |
+| `POST /api/models/verify` | 用 `{"model":"模型 ID"}` 显式发起一次简短推理验证，可能消耗额度 |
 | `GET /api/mcp/status`、`GET /api/plugins/status` | MCP 和插件状态 |
 | `GET /api/system/cdrive-audit` | 路径和环境变量隔离审计结果 |
 
@@ -29,5 +31,7 @@ Invoke-RestMethod 'http://127.0.0.1:8720/api/rooms'
 `/api/health` 返回 200 表示 HTTP 服务可达。客户端根据 `gateway.ok`、`wiring` 和 `errors` 判断具体模块状态。实时事件通过 SSE 的 `id` 字段携带序号，JSON 保留 `topic`、`sender` 和 `payload`。重连时服务器依据 `Last-Event-ID` 补发最近 2,000 个序号内的事件，较早记录通过线程接口读取。
 
 任务沿用房间、回合与事件模型。工作台通过房间的 `settings.workbench` 识别任务并读取状态。任务方式为 `collaborate`、`document`、`review` 或 `research`。`research` 使用侦察员、规划、复核和文件交付角色；不会因选择任务方式而自动开启联网权限。可选资料使用 `{name, content}` 结构，最多三份 UTF-8 文本，每份 100 KB。
+
+服务商设置支持 `provider`（`openai`、`deepseek`、`glm`、`gemini` 或 `custom`）、`gateway_url` 和仅可写的 `api_key`。省略 `api_key` 不会覆盖已存的密钥，传空字符串可清除当前连接的密钥。远端地址必须使用 HTTPS。设置返回 `api_key_configured` 与 `credential_persistence`，不返回密钥。如果目录没有目标模型，先运行显式验证，再写入 `model`。
 
 主要路由定义见 [Node 服务源码](../src/api/server.js)。[旧版兼容契约](CONTRACT_API.md)记录 Python 上游与移植关系，包含历史端口和访问策略。

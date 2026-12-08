@@ -58,7 +58,8 @@ test("backend fetchGatewayModels parses OpenAI data[], Ollama models[], bare arr
   };
 
   const r1 = await fetchGatewayModels({
-    url: "http://mock-gw.local/v1",
+    url: "https://mock-gw.local/v1",
+    apiKey: "mock-key",
     fetchImpl: async () => ({
       ok: true,
       status: 200,
@@ -79,7 +80,8 @@ test("backend fetchGatewayModels parses OpenAI data[], Ollama models[], bare arr
 
   // Ollama / LiteLLM style { models: [...] } + bare string entries
   const r2 = await fetchGatewayModels({
-    url: "http://mock-ollama.local/v1",
+    url: "https://mock-ollama.local/v1",
+    apiKey: "mock-key",
     fetchImpl: async () => ({
       ok: true,
       status: 200,

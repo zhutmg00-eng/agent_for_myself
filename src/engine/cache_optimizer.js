@@ -17,7 +17,7 @@
  *      Preserves `reasoning_content` verbatim on assistant tool-call turns, canonically
  *      serializes JSON tool call arguments, and maintains consistent message shapes.
  *   4. Protocol-Aware Cache Anchors & Exact Provider Telemetry:
- *      - OpenAI / DeepSeek / Magpie: deterministic `prompt_cache_key` bound to
+ *      - OpenAI / compatible local gateway: deterministic `prompt_cache_key` bound to
  *        (sessionKey, modelId, prefixHash), plus exact denominator math for
  *        `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens` / `cached_tokens`
  *        (NO double-counting where `prompt_tokens` already includes cached tokens!).
@@ -319,7 +319,7 @@ export function computePrefixHash({ system, tools }) {
 
 /**
  * Build a provider-safe, deterministic `prompt_cache_key` (<= 64 chars)
- * for OpenAI / DeepSeek / Magpie gateway sticky prefix cache routing.
+ * for OpenAI and compatible local gateway sticky prefix cache routing.
  */
 export function buildStablePromptCacheKey({ sessionKey = "default", modelId = "", prefixHash = "" } = {}) {
   const cleanSession = String(sessionKey || "default")
@@ -1107,7 +1107,7 @@ export function optimizeProviderPayload(payload, opts = {}) {
         retention,
         supportsLongTtl: Boolean(opts.supportsLongTtl),
       });
-    } else if (!next.prompt_cache_key && Array.isArray(next.messages)) {
+    } else if (opts.supportsPromptCacheKey !== false && !next.prompt_cache_key && Array.isArray(next.messages)) {
       const modelId = String(opts.modelId || next.model || "");
       next.prompt_cache_key = buildStablePromptCacheKey({
         sessionKey: opts.sessionKey || "default",
@@ -1218,6 +1218,7 @@ export function createCacheOptimizerExtension(options = {}) {
         modelId: options.modelId,
         retention: options.retention,
         supportsLongTtl: options.supportsLongTtl,
+        supportsPromptCacheKey: options.supportsPromptCacheKey,
         prevPrefixHash,
         prevSystemHash,
         prevToolsHash,

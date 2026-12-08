@@ -49,6 +49,9 @@ import {
 import { createLogger, readTail } from "../log.js";
 import { EventBus } from "../events.js";
 import { PerfMonitor } from "../perf_monitor.js";
+import { normalizeProviderSettings } from "../engine/provider_config.js";
+import { acceptableModelId, verifyProviderCompletion } from "../engine/provider_verify.js";
+import { checkedApiKey, createProviderVault } from "../provider_credentials.js";
 import { CONTEXT_EVENT_LIMIT, roomContextReport } from "../rooms/context_monitor.js";
 import { DirectChatManager } from "../dm/manager.js";
 import {
@@ -405,6 +408,31 @@ export async function createApp(options = {}) {
     app.wiring.store = "injected";
   }
 
+  const envKey = process.env.FUSION_API_KEY;
+  delete process.env.FUSION_API_KEY; // Never pass provider keys to spawned tools.
+  let envConnection;
+  const envProvider = process.env.FUSION_PROVIDER;
+  const envGateway = process.env.FUSION_GATEWAY;
+  if (envProvider || envGateway) {
+    try {
+      envConnection = normalizeProviderSettings({ provider: envProvider, gatewayUrl: envGateway, apiKey: envKey ? checkedApiKey(envKey) : "" });
+    } catch { /* ignore malformed overrides without logging secrets */ }
+  }
+  const startupSettings = readStoredSettings(app);
+  try {
+    app.providerConnection = startupSettings.gateway_url || startupSettings.provider
+      ? normalizeProviderSettings({ provider: startupSettings.provider, gatewayUrl: startupSettings.gateway_url })
+      : envConnection || normalizeProviderSettings({ gatewayUrl: GATEWAY_URL });
+  } catch {
+    app.providerConnection = normalizeProviderSettings({ provider: "custom", gatewayUrl: "http://127.0.0.1:3425/v1" });
+  }
+  app.providerConnection = { ...app.providerConnection, apiKey: undefined };
+  app.providerVault = createProviderVault({ store: app.store, crypto: options.providerCrypto, environment: envConnection });
+  await app.providerVault.load(app.providerConnection);
+  app.providerFetch = options.providerFetch;
+  app.providerQueue = Promise.resolve();
+  app.verifiedModelIds = new Set();
+
   /* event bus */
   app.events = options.events || new EventBus(app.store || null);
   app.wiring.events = options.events ? "injected" : "ok";
@@ -420,8 +448,13 @@ export async function createApp(options = {}) {
         app.engine = await createEngine({
           store: app.store,
           events: app.events,
-          gatewayUrl: storedInitSettings.gateway_url || undefined,
+          gatewayUrl: app.providerConnection.gatewayUrl,
+          provider: app.providerConnection.provider,
+          apiKey: app.providerVault.key(app.providerConnection),
+          ...(app.providerFetch ? { fetchImpl: app.providerFetch } : {}),
           defaultModel: storedInitSettings.model || undefined,
+          ...(storedInitSettings.manual_model_verified && providerKey(app) && acceptableModelId(storedInitSettings.model)
+            ? { model: storedInitSettings.model } : {}),
           skipGateway: options.skipGateway === true,
         });
         app.wiring.engine = "ok";
@@ -883,6 +916,7 @@ function currentModel(app) {
   const fromEngine = engine?.defaultModel;
   if (typeof fromEngine === "string" && fromEngine.trim()) return fromEngine.trim();
   if (fromEngine && typeof fromEngine === "object" && fromEngine.id) return String(fromEngine.id);
+  if (app.providerConnection && !app.providerConnection.loopback) return "";
   const stored = readStoredSettings(app);
   if (stored?.model) return String(stored.model);
   return DEFAULT_MODEL;
@@ -890,10 +924,11 @@ function currentModel(app) {
 
 function modelCatalog(app) {
   const models = app.engine?.models;
-  if (Array.isArray(models) && models.length) {
-    const gatewayOk = Boolean(app.engine?.gatewayStatus?.ok);
-    return { models, isFallback: !gatewayOk };
+  if (Array.isArray(models)) {
+    const status = app.engine?.gatewayStatus || {};
+    return { models, isFallback: !status.ok || Boolean(status.isFallback) };
   }
+  if (app.providerConnection && !app.providerConnection.loopback) return { models: [], isFallback: true };
   const modelsJson = readJsonQuiet(path.join(DIRS.sharedAgent, "models.json"));
   const providers = modelsJson?.providers;
   if (providers && typeof providers === "object") {
@@ -1501,7 +1536,28 @@ function writeKV(app, key, value) {
 function readStoredSettings(app) {
   const raw = readKV(app, "settings", null);
   const parsed = typeof raw === "string" ? safeJsonParse(raw, {}) : raw;
-  return parsed && typeof parsed === "object" ? parsed : {};
+  if (!parsed || typeof parsed !== "object") return {};
+  const result = {};
+  for (const key of ["model", "gateway_url", "provider", "theme", "archetype_model_overrides", "manual_model_verified", "max_parallel", "max_subtasks", "max_iterations", "timeout_seconds", "watchdog_timeout"]) {
+    if (Object.hasOwn(parsed, key)) result[key] = parsed[key];
+  }
+  return result;
+}
+
+function providerKey(app, connection = app.providerConnection) {
+  return app.providerVault?.key(connection) || "";
+}
+
+function serializeProvider(app, action) {
+  const next = (app.providerQueue || Promise.resolve()).then(action);
+  app.providerQueue = next.catch(() => {});
+  return next;
+}
+
+function badProviderSetting(message) {
+  const err = new Error(message);
+  err.status = 400;
+  return err;
 }
 
 const SETTINGS_NUMERIC = {
@@ -1534,8 +1590,11 @@ function settingsView(app) {
   for (const [key, value] of Object.entries(stored)) {
     if (value !== undefined) out[key] = value;
   }
-  out.model = out.model || currentModel(app);
-  out.gateway_url = out.gateway_url || GATEWAY_URL;
+  delete out.manual_model_verified;
+  out.model = currentModel(app) || (app.providerConnection?.loopback ? (out.model || "") : "");
+  out.provider = app.providerConnection?.provider || "custom";
+  out.gateway_url = app.providerConnection?.gatewayUrl || out.gateway_url || GATEWAY_URL;
+  Object.assign(out, app.providerVault?.state(app.providerConnection) || { api_key_configured: false, credential_persistence: "none" });
   out.workspace_root = DIRS.workspace;
   out.data_root = DATA_ROOT;
   out.kernel = kernelLabel();
@@ -1544,7 +1603,7 @@ function settingsView(app) {
 }
 
 /** E05 — accept only documented fields; ints/floats coerced like Python. */
-function updateSettings(app, body) {
+async function updateSettings(app, body) {
   const stored = readStoredSettings(app);
   const next = { ...stored };
   const applyNumeric = (key) => {
@@ -1561,8 +1620,33 @@ function updateSettings(app, body) {
     }
     next[key] = spec.kind === "int" ? Math.max(spec.min, Math.trunc(value)) : Math.max(spec.min, value);
   };
-  if (typeof body.model === "string" && body.model.trim()) next.model = body.model.trim();
-  if (typeof body.gateway_url === "string" && body.gateway_url.trim()) next.gateway_url = body.gateway_url.trim();
+  const has = (key) => Object.hasOwn(body, key);
+  if (has("model") && !acceptableModelId(body.model)) throw badProviderSetting("模型 ID 无效。");
+  if (has("provider") && typeof body.provider !== "string") throw badProviderSetting("服务商无效。");
+  if (has("gateway_url") && typeof body.gateway_url !== "string") throw badProviderSetting("接口地址无效。");
+  const current = app.providerConnection;
+  const routeInput = has("provider") || has("gateway_url");
+  let connection = current;
+  if (routeInput) {
+    try {
+      connection = normalizeProviderSettings({
+        provider: has("provider") ? body.provider : undefined,
+        gatewayUrl: has("gateway_url") ? body.gateway_url : (body.provider === current.provider ? current.gatewayUrl : undefined),
+      });
+    } catch (err) {
+      throw badProviderSetting(err?.message || "接口配置无效。");
+    }
+  }
+  const routeChanged = connection.provider !== current.provider || connection.gatewayUrl !== current.gatewayUrl;
+  if (routeChanged || has("api_key")) {
+    delete next.model;
+    delete next.manual_model_verified;
+  }
+  if (routeInput) {
+    next.gateway_url = connection.gatewayUrl;
+    next.provider = connection.provider;
+  }
+  if (has("api_key")) checkedApiKey(body.api_key);
   if (typeof body.theme === "string" && body.theme.trim()) next.theme = body.theme.trim();
   for (const key of Object.keys(SETTINGS_NUMERIC)) applyNumeric(key);
   if (body.archetype_model_overrides && typeof body.archetype_model_overrides === "object") {
@@ -1571,6 +1655,43 @@ function updateSettings(app, body) {
       if (typeof value === "string") overrides[String(key)] = value;
     }
     next.archetype_model_overrides = { ...(stored.archetype_model_overrides || {}), ...overrides };
+  }
+  if (has("api_key")) await app.providerVault.save(connection, body.api_key);
+  else if (routeChanged) await app.providerVault.load(connection);
+  app.providerConnection = { ...connection, apiKey: undefined };
+  if (routeChanged || has("api_key")) {
+    app.verifiedModelIds.clear();
+    try {
+      await app.engine?.reloadModels?.({
+        provider: connection.provider, gatewayUrl: connection.gatewayUrl, apiKey: providerKey(app, connection),
+      });
+      app.providerSyncError = "";
+    } catch {
+      app.providerSyncError = "模型连接未能更新，请检查设置后重试。";
+    }
+  }
+  if (has("model")) {
+    const found = app.engine?.models?.find((m) => m.id === body.model);
+    const manual = !found || found.source === "manual";
+    if (!connection.loopback && manual && !app.verifiedModelIds.has(body.model) &&
+        !(stored.manual_model_verified && stored.model === body.model && !routeChanged && !has("api_key"))) {
+      if (routeChanged || has("api_key")) writeKV(app, "settings", next);
+      throw badProviderSetting("该模型不在账号返回的列表中，请先通过推理验证再设为默认。");
+    }
+    try {
+      if (manual && !found && !connection.loopback) {
+        await app.engine?.reloadModels?.({
+          provider: connection.provider, gatewayUrl: connection.gatewayUrl, apiKey: providerKey(app, connection), model: body.model,
+        });
+      }
+      const result = await app.engine?.setDefaultModel?.(body.model);
+      if (!connection.loopback && !result) throw new Error("model unavailable");
+    } catch {
+      if (routeChanged || has("api_key")) writeKV(app, "settings", next);
+      throw badProviderSetting("无法设置该模型，请确认服务商和模型 ID。");
+    }
+    next.model = body.model;
+    next.manual_model_verified = !connection.loopback && manual;
   }
   writeKV(app, "settings", next);
   return settingsView(app);
@@ -2877,23 +2998,11 @@ async function handleApi(app, req, res, url) {
     return sendJson(res, 200, settingsView(app));
   }
   if (pathname === "/api/settings" && method === "PUT") {
-    const prev = settingsView(app);
     const body = await readJson(req);
     let updated;
-    try {
-      updated = updateSettings(app, body);
-    } catch (err) {
+    try { updated = await serializeProvider(app, () => updateSettings(app, body)); }
+    catch (err) {
       return sendJson(res, statusForError(err, 500), { error: errorMessage(err) });
-    }
-    try {
-      if (body.gateway_url && updated.gateway_url !== prev.gateway_url) {
-        await app.engine?.reloadModels?.({ url: updated.gateway_url });
-      }
-      if (body.model && updated.model !== prev.model) {
-        await app.engine?.setDefaultModel?.(updated.model);
-      }
-    } catch (err) {
-      log.warn("settings runtime sync failed:", errorMessage(err));
     }
     try {
       await app.events?.publish?.({ topic: "harness.settings.updated", sender: "server", payload: updated });
@@ -2901,6 +3010,19 @@ async function handleApi(app, req, res, url) {
       log.debug("settings.updated publish failed:", errorMessage(err));
     }
     return sendJson(res, 200, updated);
+  }
+
+  if (method === "POST" && pathname === "/api/models/verify") {
+    const body = await readJson(req);
+    if (!acceptableModelId(body.model)) return sendJson(res, 400, { error: "模型 ID 无效。" });
+    const conn = app.providerConnection;
+    const apiKey = providerKey(app, conn);
+    const answer = await verifyProviderCompletion({ ...conn, apiKey }, body.model, app.providerFetch);
+    if (answer.ok && app.providerConnection === conn && providerKey(app, conn) === apiKey) {
+      if (app.verifiedModelIds.size >= 128) app.verifiedModelIds.clear();
+      app.verifiedModelIds.add(body.model);
+    }
+    return sendJson(res, 200, answer);
   }
 
   /* E06 models */
@@ -2913,9 +3035,13 @@ async function handleApi(app, req, res, url) {
       || url.searchParams.get("refresh") === "true";
     if (wantRefresh && typeof app.engine?.reloadModels === "function") {
       try {
-        await app.engine.reloadModels({ url: settingsView(app).gateway_url });
-      } catch (err) {
-        log.warn("models refresh failed:", errorMessage(err));
+        await serializeProvider(app, async () => {
+          const conn = app.providerConnection;
+          await app.engine.reloadModels({ provider: conn.provider, gatewayUrl: conn.gatewayUrl, apiKey: providerKey(app, conn) });
+          app.providerSyncError = "";
+        });
+      } catch {
+        app.providerSyncError = "无法刷新模型列表，请检查连接设置。";
       }
     }
     const catalog = modelCatalog(app);
@@ -2924,9 +3050,10 @@ async function handleApi(app, req, res, url) {
       object: "list",
       data: catalog.models,
       current_model: currentModel(app),
-      gateway_url: gwStatus.url || settingsView(app).gateway_url || GATEWAY_URL,
-      gateway_ok: Boolean(gwStatus.ok),
-      gateway_error: gwStatus.error || "",
+      provider: app.providerConnection.provider,
+      gateway_url: app.providerConnection.gatewayUrl,
+      gateway_ok: Boolean(gwStatus.ok) && !app.providerSyncError,
+      gateway_error: app.providerSyncError || gwStatus.error || "",
       is_fallback: catalog.isFallback,
     });
   }

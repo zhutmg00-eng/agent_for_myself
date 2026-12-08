@@ -15,7 +15,7 @@
  * 重要：任何 Electron/Chromium 路径设置在 import 服务端之前完成，且 FUSION_DATA_ROOT
  * 必须在 import 之前写入 process.env（src/config.js 在模块加载时读取）。
  */
-const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, safeStorage, shell } = require('electron');
 const { resolveDesktopDataRoot } = require('./data-root.cjs');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -415,7 +415,14 @@ async function bootServer() {
     const t = Date.now();
     try {
       log(`启动服务端 port=${port}`);
-      const handle = await startServer({ port, host: '127.0.0.1' });
+      // Windows native DPAPI; do not use basic-text credential storage on other platforms.
+      const providerCrypto = process.platform === 'win32' && typeof safeStorage.isAsyncEncryptionAvailable === 'function' && await safeStorage.isAsyncEncryptionAvailable().catch(() => false)
+        ? {
+            encrypt: async (text) => (await safeStorage.encryptStringAsync(text)).toString('base64'),
+            decrypt: async (text) => (await safeStorage.decryptStringAsync(Buffer.from(text, 'base64'))).result,
+          }
+        : null;
+      const handle = await startServer({ port, host: '127.0.0.1', providerCrypto });
       serverStartMs = Date.now() - t;
       serverHandle = handle && typeof handle === 'object' ? handle : {};
       APP_PORT = Number(serverHandle.port || port) || port;

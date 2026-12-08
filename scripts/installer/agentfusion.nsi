@@ -39,8 +39,8 @@ Page custom DataPage DataLeave
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "SimpChinese"
-LangString WelcomeText ${LANG_ENGLISH} "This setup installs the Windows x64 app.$\r$\n$\r$\nAgentFusion uses a separate non-C: drive for workspace data. Model requests still need a compatible gateway such as Magpie; no gateway or keys are included."
-LangString WelcomeText ${LANG_SIMPCHINESE} "安装 AgentFusion Windows x64 版。$\r$\n$\r$\n工作区数据存储在非 C 盘。模型请求需要 Magpie 等兼容网关，安装包不包含网关或密钥。"
+LangString WelcomeText ${LANG_ENGLISH} "This setup installs the Windows x64 app.$\r$\n$\r$\nAgentFusion uses a separate non-C: drive for workspace data. Choose a model API in Settings after installation. No API keys or gateway software are included."
+LangString WelcomeText ${LANG_SIMPCHINESE} "安装 AgentFusion Windows x64 版。$\r$\n$\r$\n工作区数据存储在非 C 盘。安装后在设置中连接模型 API，安装包不包含 API 密钥或网关软件。"
 LangString Need64 ${LANG_ENGLISH} "This installer requires 64-bit Windows."
 LangString Need64 ${LANG_SIMPCHINESE} "此安装程序需要 64 位 Windows。"
 LangString DataTitle ${LANG_ENGLISH} "Workspace data"

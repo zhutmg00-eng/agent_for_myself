@@ -31,6 +31,7 @@ import {
   PrefixCacheTracker,
   PrefixReusingCompactor,
 } from "./cache_optimizer.js";
+import { supportsPromptCacheKey } from "./provider_config.js";
 import {
   FileReadTracker,
   ToolLoopGuard,
@@ -225,7 +226,9 @@ export class ChiefRunner {
   }
 
   async ensureSession() {
-    if (this.session) return this.session;
+    const desired = this.engine?.defaultModel || this.engine?.getModel?.(null);
+    if (this.session && this._sessionRuntime === this.engine?.modelRuntime && this.session.model?.id === desired?.id) return this.session;
+    if (this.session) { this.session.dispose?.(); this.session = null; }
     if (this._creating) return this._creating;
     this._creating = this._createSession();
     try {
@@ -241,6 +244,7 @@ export class ChiefRunner {
     const cwd = this.cwd;
     fs.mkdirSync(cwd, { recursive: true });
     const model = this.engine?.defaultModel || this.engine?.getModel?.(null);
+    const runtime = this.engine?.modelRuntime;
     if (!model) throw new Error("no model available for chief session");
     const settingsManager = pi.SettingsManager.create(cwd, this.agentDir);
     const fileTracker = new FileReadTracker();
@@ -282,6 +286,7 @@ export class ChiefRunner {
           sessionKey: "chief",
           modelId: model.id,
           supportsLongTtl: Boolean(model.compat?.supportsLongCacheRetention),
+          supportsPromptCacheKey: supportsPromptCacheKey(model.baseUrl),
           tracker: cacheTracker,
           compactor,
           onMetrics: reportCacheMetrics,
@@ -301,7 +306,7 @@ export class ChiefRunner {
     const { session } = await pi.createAgentSession({
       cwd,
       agentDir: this.agentDir,
-      modelRuntime: this.engine.modelRuntime,
+      modelRuntime: runtime,
       model,
       settingsManager,
       sessionManager,
@@ -315,6 +320,11 @@ export class ChiefRunner {
       fileTracker,
       onMetric: reportToolAccuracy,
     });
+    if (runtime !== this.engine.modelRuntime) {
+      session.dispose?.();
+      throw new Error("模型连接刚刚切换，请重试。");
+    }
+    this._sessionRuntime = runtime;
     this.session = session;
     try {
       this.sessionPath = sessionManager.getSessionFile?.() || null;

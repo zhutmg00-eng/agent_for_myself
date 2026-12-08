@@ -19,8 +19,8 @@ node --test tests/store.test.mjs tests/room.test.mjs
 
 每个测试进程将数据、日志、会话和缓存重定向到单独的临时目录。通过 `FUSION_TEST_ROOT` 指定父目录。Windows 上该目录须位于非 C 盘。
 
-## 真实网关与桌面
+## 在线验收与桌面
 
-- `npm run test:live` 在 Magpie 与受支持的 DeepSeek 模型可用时发送真实请求。
+- `npm run test:live` 是针对维护者特定本地兼容端点和 DeepSeek 路由的可选集成场景，会发送真实请求；不要求最终用户安装本地网关，也不代表各官方端点均已实测。
 - `node tests/e2e_room.mjs` 验证真实群聊、事件和文件链路。应先配置单独的 `FUSION_DATA_ROOT`，测试会创建群聊并发送任务。
 - `npm run smoke -- --isolated` 验证已构建 Windows 应用的启动、退出、端口释放和路径隔离。

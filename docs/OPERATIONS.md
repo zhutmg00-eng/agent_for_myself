@@ -18,7 +18,7 @@
 
 1. 退出正在运行的 AgentFusion，双击 `AgentFusion-<版本>-win-x64-setup.exe`。安装包未作代码签名，转发时附上同目录的 `.sha256`；收件人可用 `Get-FileHash -Algorithm SHA256 .\AgentFusion-<版本>-win-x64-setup.exe` 核对来自可信渠道的摘要。
 2. 选择程序安装目录和独立的**非 C 盘**数据目录。只有 C 盘的电脑需要先连接可写的非 C 盘。已有便携应用可将安装程序指向原有数据根，不必迁移资料。
-3. 安装完成后从开始菜单打开 AgentFusion。程序运行时已随附，不必安装 Node.js；Magpie 或其他兼容网关需另行安装和配置。用户任务、会话和授权不会随安装包分发。
+3. 安装完成后从开始菜单打开 AgentFusion。程序运行时已随附，不必安装 Node.js。API 密钥不随安装包分发；生成回复前按下文配置自己的模型服务。用户任务、会话和授权不会随安装包分发。
 4. 可在 Windows「已安装的应用」卸载。卸载只移除安装程序管理的应用文件和快捷方式，保留单独的数据目录。升级前备份数据并退出应用。
 
 临时覆盖已安装实例的数据路径可用 `FUSION_DATA_ROOT`，其优先于安装记录。选错数据路径时不要把程序复制进数据目录；重装时选择正确数据根。
@@ -32,7 +32,7 @@
 | 端口 | 默认 8720，被占用时向后尝试，终端会打印实际端口 |
 | Windows 数据根 | 默认 `D:\AgentFusion`，可指定任意非 C 盘目录 |
 | 其他系统的 CLI 数据根 | 默认 `~/.agent-fusion`，以实际启动输出为准 |
-| 模型网关 | 默认 `http://127.0.0.1:3425/v1`，可在设置页更新 |
+| 模型服务 | 在**设置 → 通用**选择官方 API 预设或自定义兼容端点 |
 
 ```powershell
 npm ci
@@ -40,6 +40,22 @@ npm start -- --data-root D:\AgentFusion --port 8720
 ```
 
 稳定使用时请记录实际数据根。升级前退出旧应用，备份整个数据根，再启动新版本并检查项目、房间列表和审批模式。源码升级后重新执行 `npm ci`。便携目录可与旧版并排存放，使用独立数据根时可同时试用。
+
+### 连接模型
+
+在**设置 → 通用**选择供应商预设，填入该服务签发且有模型权限的 API 密钥。默认地址可通过自定义兼容 API 覆盖，例如切换到服务商指定的产品端点或已有的本地网关。网页聊天登录凭据或网页订阅不能代替 API 密钥；调用额度、权限和收费以供应商为准。
+
+| 选项 | 默认 API 基础地址 | 官方说明 |
+| --- | --- | --- |
+| OpenAI | `https://api.openai.com/v1` | [OpenAI API 认证](https://platform.openai.com/docs/api-reference/authentication) |
+| DeepSeek | `https://api.deepseek.com/v1` | [DeepSeek API 快速开始](https://api-docs.deepseek.com/) |
+| 智谱 GLM | `https://open.bigmodel.cn/api/paas/v4` | [智谱 AI 快速开始](https://docs.bigmodel.cn/cn/guide/start/quick-start) |
+| Google Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | [Gemini 的 OpenAI 兼容接口](https://ai.google.dev/gemini-api/docs/openai) |
+| 自定义兼容 API | 按服务文档填写 | 需要支持 OpenAI 形态的 `POST <基础地址>/chat/completions`；不要把完整调用路径填入基础地址 |
+
+AgentFusion 一次使用一个端点，不会在供应商之间自动切换。同一端点上可列出的模型取决于服务和账户权限。设置页用配置的凭据读取 `GET <基础地址>/models`，并非展示供应商的全量模型。如果服务不提供目录，或列表没有目标模型，仍可输入服务给出的准确模型 ID。
+
+**列表读取成功不等于实测生成成功。** 首次接入请验证该模型能正常生成；使用多智能体任务时，再检查其流式响应和函数工具调用是否符合任务要求。各供应商和模型的能力不完全相同。
 
 ### Windows 便携版
 
@@ -55,7 +71,7 @@ npm run smoke -- --isolated --data-root D:\AgentFusion-smoke
 
 ### 维护者：构建安装版
 
-将 `AF_MAKENSIS` 设为可信的 NSIS 3.11 `makensis.exe` 绝对路径后运行 `npm run build:installer`。安装构建会校验便携包版本，产物是 `dist\AgentFusion-<版本>-win-x64-setup.exe` 与相应的 SHA-256 校验文件。只分发安装程序和校验文件，勿附加本机工作区、网关配置或凭据。
+将 `AF_MAKENSIS` 设为可信的 NSIS 3.11 `makensis.exe` 绝对路径后运行 `npm run build:installer`。安装构建会校验便携包版本，产物是 `dist\AgentFusion-<版本>-win-x64-setup.exe` 与相应的 SHA-256 校验文件。先完成安装、启动、退出、升级／卸载保留数据及模型链路验收，再考虑公开分发。只分发安装程序和校验文件，勿附加本机工作区、模型服务配置或凭据。
 
 ### 环境变量
 
@@ -63,7 +79,7 @@ npm run smoke -- --isolated --data-root D:\AgentFusion-smoke
 | --- | --- |
 | `FUSION_DATA_ROOT` | 应用数据根。CLI 参数 `--data-root` 优先 |
 | `FUSION_HOST` / `FUSION_PORT` | 监听地址和默认端口。CLI 参数优先 |
-| `FUSION_GATEWAY` | 初始网关地址。也可在设置中保存网关 |
+| `FUSION_GATEWAY` | 初始模型 API 基础地址，保留原环境变量名。也可在设置中保存 |
 | `FUSION_MODEL` | 启动时的预设模型 |
 | `FUSION_ELECTRON_DIST` | 桌面开发和打包所用的 Electron 目录 |
 | `FUSION_TEST_ROOT` | 测试数据的父目录。Windows 上须位于非 C 盘 |
@@ -81,7 +97,8 @@ npm run smoke -- --isolated --data-root D:\AgentFusion-smoke
 | 现象 | 排查方式 |
 | --- | --- |
 | 页面打不开 | 检查终端打印的实际端口和数据根。Windows 上数据根必须在非 C 盘 |
-| 模型网关不可用 | 在运行环境点击刷新，确认网关进程和地址；在设置中刷新模型列表 |
+| 模型列表未加载 | 在设置中确认 API 基础地址和密钥；服务可能不支持列表，仍可手动填模型 ID |
+| 能列出模型但无法生成 | 检查选定模型的调用权限、额度和 ID，确认端点提供兼容的 Chat Completions 接口。自定义本地网关还需确认其进程已启动 |
 | 群聊长时间执行 | 先查全局审批队列，再看群内工具事件和 `logs/app.log` |
 | 桌面包启动失败 | 用隔离数据目录执行 `npm run smoke -- --isolated`，查看诊断输出 |
 | 安装结果与 CI 不一致 | 使用仓库的 `package-lock.json` 运行 `npm ci`，确认 Node 版本 |

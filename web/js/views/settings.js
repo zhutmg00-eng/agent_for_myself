@@ -110,7 +110,7 @@ export function openSettings(opts = {}) {
 
   const backdrop = document.createElement("div");
   backdrop.className = "modal-backdrop settings-backdrop";
-  backdrop.innerHTML = `<div class="settings-modal" role="dialog" aria-modal="true"></div>`;
+  backdrop.innerHTML = `<div class="settings-modal" role="dialog" aria-modal="true" aria-label="设置"></div>`;
   const modalRoot = document.querySelector("#modal-root") || document.body;
   modalRoot.appendChild(backdrop);
   const shell = backdrop.querySelector(".settings-modal");
@@ -201,6 +201,7 @@ export function openSettings(opts = {}) {
     });
   };
 
+  let connectionNotice = null;
   const render = () => {
     stopPerfMonitor();
     state.skillProposals.open = tab === "skills";
@@ -215,15 +216,15 @@ export function openSettings(opts = {}) {
     shell.innerHTML = `
       <aside class="settings-nav">
         <h2>设置</h2>
-        ${NAV.map((n) => `<button class="${tab === n.id ? "is-on" : ""}" data-tab="${n.id}">${n.icon}<span>${n.label}</span>${badgeFor(n)}</button>`).join("")}
-        <div class="nav-foot">AgentFusion ${escapeHtml(state.health?.version || "0.1.0")}<br>pi 内核 · 本地运行 · 数据不出机器</div>
+        ${NAV.map((n) => `<button class="${tab === n.id ? "is-on" : ""}" data-tab="${n.id}" aria-pressed="${tab === n.id}">${n.icon}<span>${n.label}</span>${badgeFor(n)}</button>`).join("")}
+        <div class="nav-foot">AgentFusion ${escapeHtml(state.health?.version || "0.1.0")}<br>pi 内核 · 本地工作台 · 模型请求发送至所选服务</div>
       </aside>
       <section class="settings-main">
         ${content}
       </section>`;
     $$("[data-tab]", shell).forEach((btn) => btn.addEventListener("click", () => { tab = btn.dataset.tab; render(); }));
     $("[data-settings-close]", shell)?.addEventListener("click", close);
-    bindContent(shell, { close, rerender: render, tab, selectedBot, setBot: (id) => { selectedBot = id; render(); }, reloadExtensions: () => ensureExtensions(true) });
+    bindContent(shell, { close, rerender: render, connectionNotice, setConnectionNotice: (notice) => { connectionNotice = notice; }, tab, selectedBot, setBot: (id) => { selectedBot = id; render(); }, reloadExtensions: () => ensureExtensions(true) });
     if (tab === "approvals") ensureApprovals();
     if (tab === "skills") {
       ensureProposals();
@@ -248,7 +249,7 @@ export function closeSettings() {
 }
 
 function header(title, sub) {
-  return `<div class="settings-head"><div style="min-width:0"><h2>${escapeHtml(title)}</h2>${sub ? `<div class="set-desc">${escapeHtml(sub)}</div>` : ""}</div><span style="flex:1"></span><button class="modal-close" data-settings-close>${ICONS.close}</button></div>`;
+  return `<div class="settings-head"><div style="min-width:0"><h2>${escapeHtml(title)}</h2>${sub ? `<div class="set-desc">${escapeHtml(sub)}</div>` : ""}</div><span style="flex:1"></span><button class="modal-close" data-settings-close aria-label="关闭设置">${ICONS.close}</button></div>`;
 }
 
 function contentFor(tab, selectedBot, ctx) {
@@ -335,7 +336,7 @@ function engineSection() {
             <div class="engine-kv"><div class="k">服务版本</div><div class="v is-text">${escapeHtml(h.version || s.version || "-")}</div></div>
           </div>
           <div class="set-row" style="border-top:1px solid var(--line)">
-            <div class="set-copy"><div class="set-name">模型目录 <span class="tag is-xs">${models.length}</span></div><div class="set-desc">自动识别网关内全厂商模型（Claude / GPT / Gemini / DeepSeek / Qwen 等），可按群成员分别指定</div></div>
+            <div class="set-copy"><div class="set-name">模型目录 <span class="tag is-xs">${models.length}</span></div><div class="set-desc">显示当前服务返回的模型目录，可按群成员分别指定。目录可见不代表已验证推理权限。</div></div>
             <button class="btn sm" id="engine-refresh" type="button">${ICONS.refresh} 重新探测模型</button>
           </div>
           <div class="model-filter-row">
@@ -407,6 +408,52 @@ function automationSection() {
       </div>`;
 }
 
+
+const PROVIDER_PRESETS = {
+  openai: ["OpenAI", "https://api.openai.com/v1"],
+  deepseek: ["DeepSeek", "https://api.deepseek.com/v1"],
+  glm: ["智谱 GLM", "https://open.bigmodel.cn/api/paas/v4"],
+  gemini: ["Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai"],
+  custom: ["自定义 / 本地服务", ""],
+};
+
+function modelConnectionHTML(s, opts, current) {
+  const provider = Object.hasOwn(PROVIDER_PRESETS, s.provider) ? s.provider : "custom";
+  return `<section class="settings-section provider-settings" aria-labelledby="provider-settings-title">
+    <h3 id="provider-settings-title">模型服务</h3>
+    <form class="set-card provider-form" id="set-connection" autocomplete="off">
+      <div class="set-row">
+        <div class="set-copy"><label class="set-name" for="set-provider">服务商</label><div class="set-desc">一次使用一个服务。对话和作为上下文的资料会按请求发送给所选服务。</div></div>
+        <select class="select" id="set-provider">${Object.entries(PROVIDER_PRESETS).map(([id, [label]]) =>
+          `<option value="${id}"${id === provider ? " selected" : ""}>${escapeHtml(label)}</option>`).join("")}</select>
+      </div>
+      <div class="set-row">
+        <div class="set-copy"><label class="set-name" for="set-gateway">API 地址</label><div class="set-desc" id="gateway-help">官方地址固定。自定义请填 HTTPS 地址；本机回环地址支持 HTTP。</div></div>
+        <input class="input" id="set-gateway" type="url" aria-describedby="gateway-help" value="${escapeAttr(PROVIDER_PRESETS[provider][1] || s.gateway_url || "")}" ${provider !== "custom" ? "readonly" : "required"} spellcheck="false" autocomplete="off" placeholder="https://example.com/v1">
+      </div>
+      <div class="set-row">
+        <div class="set-copy"><label class="set-name" for="set-api-key">API 密钥</label><div class="set-desc" id="key-storage"></div></div>
+        <input class="input" id="set-api-key" type="password" aria-describedby="key-storage" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="输入新密钥">
+      </div>
+      <div class="provider-actions">
+        <label id="set-key-erase-row" hidden><input type="checkbox" id="set-key-erase"> 清除已保存密钥</label>
+        <button class="btn primary sm" id="set-save" type="submit">保存并发现模型</button>
+      </div>
+    </form>
+    <p class="set-desc provider-feedback" id="provider-feedback" role="status" aria-live="polite"></p>
+    <div class="set-card">
+      <div class="set-row">
+        <div class="set-copy"><label class="set-name" for="set-model">全局默认模型</label><div class="set-desc">从目录选择，或输入模型 ID。目录列出的模型不代表已验证推理权限。</div></div>
+        <select class="select" id="set-model">${!current ? '<option value="" selected disabled>选择模型或手动输入 ID</option>' : ""}${opts || `<option value="${escapeAttr(current)}">${escapeHtml(current)}</option>`}</select>
+      </div>
+      <div class="provider-actions provider-model-actions">
+        <button class="btn sm" id="set-model-verify" type="button" title="发送一条最短模型请求，可能消耗额度">测试推理</button>
+        <button class="btn sm" id="set-model-save" type="button">保存默认模型</button>
+      </div>
+    </div>
+  </section>`;
+}
+
 function generalTab() {
   const s = state.settings || {};
   const models = state.models || [];
@@ -421,19 +468,12 @@ function generalTab() {
   return `
     ${header("通用", "pi 内核、模型、自动化引擎与界面")}
     <div class="settings-body">
+      ${modelConnectionHTML(s, opts, current)}
       ${engineSection()}
       ${automationSection()}
       <div class="settings-section">
-        <h3>模型与服务</h3>
+        <h3>本地数据</h3>
         <div class="set-card">
-          <div class="set-row">
-            <div class="set-copy"><div class="set-name">全局默认模型</div><div class="set-desc">未单独指定模型的成员将默认使用此模型；可在「群信息 → 成员」或「机器人」页独立覆盖</div></div>
-            <select class="select" id="set-model">${opts || `<option value="${escapeAttr(current)}">${escapeHtml(current)}</option>`}</select>
-          </div>
-          <div class="set-row">
-            <div class="set-copy"><div class="set-name">模型网关地址</div><div class="set-desc">兼容 OpenAI / Magpie / LiteLLM / Ollama 的 /models 与对话端点，保存后自动重扫模型目录</div></div>
-            <input class="input" id="set-gateway" value="${escapeAttr(s.gateway_url || "http://127.0.0.1:3425/v1")}" spellcheck="false">
-          </div>
           <div class="set-row">
             <div class="set-copy"><div class="set-name">工作区</div><div class="set-desc">工具读写、群文件空间的根目录</div></div>
             <div class="set-value" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(s.workspace_root || "")}</div>
@@ -446,7 +486,6 @@ function generalTab() {
             </div>
           </div>` : ""}
         </div>
-        <div style="display:flex;justify-content:flex-end;margin-top:10px"><button class="btn primary sm" id="set-save">保存</button></div>
       </div>
 
       <div class="settings-section">
@@ -1462,6 +1501,7 @@ function bindContent(root, ctx) {
         const entered = await promptCustomModel({ title: "指定全局默认模型 ID", current: prevDefault });
         if (!entered) {
           setModelEl.value = prevDefault;
+          setModelEl.dispatchEvent(new Event("provider-model-chosen"));
           return;
         }
         const opt = document.createElement("option");
@@ -1470,6 +1510,7 @@ function bindContent(root, ctx) {
         setModelEl.insertBefore(opt, setModelEl.lastElementChild);
         setModelEl.value = entered;
         prevDefault = entered;
+        setModelEl.dispatchEvent(new Event("provider-model-chosen"));
       });
     }
 
@@ -1480,7 +1521,7 @@ function bindContent(root, ctx) {
         const [, res] = await Promise.allSettled([refreshHealth(), refreshModels({ refresh: true })]);
         const payload = res.status === "fulfilled" ? res.value : null;
         const count = (payload?.models || state.models || []).length;
-        toast(payload?.gateway_ok === false ? `网关离线，使用本地 ${count} 个缓存模型` : `已探测到 ${count} 个可用模型`, "success");
+        toast(payload?.gateway_ok === false ? `网关离线，使用本地 ${count} 个缓存模型` : `目录返回 ${count} 个模型（未验证推理权限）`, "success");
         ctx.rerender();
       } catch (err) {
         toast(`刷新失败：${err.message}`, "error");
@@ -1515,26 +1556,155 @@ function bindContent(root, ctx) {
       }
     });
 
-    $("#set-save", root)?.addEventListener("click", async () => {
-      const model = $("#set-model", root)?.value;
-      const gateway_url = $("#set-gateway", root)?.value?.trim();
-      const prevGateway = state.settings?.gateway_url || "";
-      try {
-        await updateSettings({
-          ...(model && model !== CUSTOM_MODEL_VALUE ? { model } : {}),
-          ...(gateway_url ? { gateway_url } : {}),
-        });
-        if (gateway_url && gateway_url !== prevGateway) {
-          await Promise.allSettled([refreshModels({ refresh: true }), refreshHealth(), refreshBots()]);
-          toast(`网关已更新并重新扫描（${(state.models || []).length} 个模型）`, "success");
-        } else {
-          await Promise.allSettled([refreshBots(), refreshModels()]);
-          toast("设置已保存", "success");
+
+    const connection = $("#set-connection", root);
+    const providerEl = $("#set-provider", root);
+    const addressEl = $("#set-gateway", root);
+    const keyEl = $("#set-api-key", root);
+    const eraseEl = $("#set-key-erase", root);
+    const eraseRow = $("#set-key-erase-row", root);
+    const storage = $("#key-storage", root);
+    const feedback = $("#provider-feedback", root);
+    const saveConnection = $("#set-save", root);
+    const saveModel = $("#set-model-save", root);
+    const verifyModel = $("#set-model-verify", root);
+    if (connection) {
+      const saved = state.settings || {};
+      const initialProvider = Object.hasOwn(PROVIDER_PRESETS, saved.provider) ? saved.provider : "custom";
+      const savedAddress = PROVIDER_PRESETS[initialProvider][1] || saved.gateway_url || "";
+      let customDraft = initialProvider === "custom" ? savedAddress : "";
+      let busy = false;
+      let checkingModel = false;
+      const normalizeAddress = (value) => value.trim().replace(/\/+$/, "");
+      const sameEndpoint = () => providerEl.value === initialProvider &&
+        normalizeAddress(addressEl.value) === normalizeAddress(savedAddress);
+      const normalizeError = (err) => {
+        const code = String(err?.message || "");
+        if (/401|403|auth|permission|认证|授权/i.test(code)) return "认证失败或权限不足，请检查密钥与服务配置。";
+        if (/409|busy|running|运行中|执行中/i.test(code)) return "有任务正在执行，请等待结束后再试。";
+        if (/429|rate limit/i.test(code)) return "请求过多，请稍后重试。";
+        return "请检查服务地址、网络或密钥后重试。";
+      };
+      const sync = () => {
+        const same = sameEndpoint();
+        const hasKey = same && saved.api_key_configured === true;
+        const persistence = saved.credential_persistence;
+        eraseRow.hidden = !hasKey || persistence === "environment";
+        if (eraseRow.hidden) eraseEl.checked = false;
+        const method = {
+          os: "密钥由系统加密保存。留空则保留现有密钥。",
+          session: "密钥只在本次运行中可用，重启后需要重新输入。",
+          environment: "当前密钥来自服务端环境变量。此处不能清除该环境变量。",
+        }[persistence];
+        storage.textContent = hasKey ? method || "已配置密钥。留空则保留现有密钥。" :
+          same ? "未配置密钥。无需认证的本地服务可留空。" : "旧连接的密钥不会用于新服务，请按需输入新密钥。";
+        keyEl.disabled = busy || eraseEl.checked;
+        keyEl.placeholder = hasKey ? "留空保留当前密钥" : "输入新密钥";
+        const model = setModelEl?.value;
+        saveModel.disabled = verifyModel.disabled = busy || checkingModel || !same || !model || model === CUSTOM_MODEL_VALUE;
+        saveConnection.disabled = busy || checkingModel;
+      };
+      const setFeedback = (message, error = false) => {
+        feedback.textContent = message;
+        feedback.classList.toggle("is-error", error);
+      };
+      if (ctx.connectionNotice) setFeedback(ctx.connectionNotice.message, ctx.connectionNotice.error);
+      providerEl.addEventListener("change", () => {
+        if (!addressEl.readOnly) customDraft = addressEl.value;
+        addressEl.setCustomValidity("");
+        addressEl.readOnly = providerEl.value !== "custom";
+        addressEl.required = !addressEl.readOnly;
+        addressEl.value = PROVIDER_PRESETS[providerEl.value][1] || customDraft;
+        keyEl.value = "";
+        eraseEl.checked = false;
+        setFeedback("");
+        sync();
+      });
+      addressEl.addEventListener("input", () => { addressEl.setCustomValidity(""); sync(); });
+      eraseEl.addEventListener("change", () => {
+        if (eraseEl.checked) keyEl.value = "";
+        sync();
+      });
+      setModelEl?.addEventListener("change", sync);
+      setModelEl?.addEventListener("provider-model-chosen", sync);
+      verifyModel.addEventListener("click", async () => {
+        const model = setModelEl?.value;
+        if (!model || model === CUSTOM_MODEL_VALUE || !sameEndpoint() || busy || checkingModel) return;
+        checkingModel = true;
+        sync();
+        setFeedback("正在发送一条最短的推理请求（可能消耗额度）…");
+        try {
+          const response = await fetch("/api/models/verify", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ model }), signal: AbortSignal.timeout(20_000),
+          });
+          const result = await response.json();
+          if (response.ok && result?.ok === true) setFeedback(`推理已验证：${model} 返回响应。`);
+          else setFeedback(`推理未通过（${model}）。${normalizeError({ message: (result?.message || result?.error || "") + " " + response.status })}`, true);
+        } catch (err) { setFeedback(`推理测试失败。${normalizeError(err)}`, true); }
+        finally { checkingModel = false; sync(); }
+      });
+      saveModel.addEventListener("click", async () => {
+        const model = setModelEl?.value;
+        if (!model || model === CUSTOM_MODEL_VALUE || !sameEndpoint()) return;
+        checkingModel = true;
+        sync();
+        try {
+          await updateSettings({ model });
+          toast("已设置全局默认模型", "success");
+          void Promise.allSettled([refreshBots(), refreshHealth(), refreshContext()]);
+        } catch (err) { setFeedback(`未能设置默认模型。${normalizeError(err)}`, true); }
+        finally { checkingModel = false; sync(); }
+      });
+      connection.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (busy || checkingModel) return;
+        const provider = providerEl.value;
+        const entered = keyEl.value.trim();
+        const payload = { provider };
+        if (provider === "custom") {
+          try {
+            const address = new URL(addressEl.value.trim());
+            const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(address.hostname);
+            if ((address.protocol !== "https:" && !(address.protocol === "http:" && loopback)) ||
+                address.username || address.password || address.search || address.hash) throw Error();
+            payload.gateway_url = address.href;
+          } catch {
+            addressEl.setCustomValidity("请输入 HTTPS 或本机 HTTP 地址，地址中不要包含密钥、查询参数或片段。");
+            addressEl.reportValidity();
+            return;
+          }
         }
-        refreshContext();
-        ctx.rerender();
-      } catch (err) { toast(`保存失败：${err.message}`, "error"); }
-    });
+        if (eraseEl.checked || entered) payload.api_key = eraseEl.checked ? "" : entered;
+        busy = true;
+        for (const control of [providerEl, addressEl, eraseEl, saveConnection]) control.disabled = true;
+        setFeedback("正在保存连接并读取模型目录…");
+        sync();
+        try {
+          await updateSettings(payload);
+          keyEl.value = "";
+          const listing = await refreshModels({ refresh: true });
+          const count = listing?.data?.length ?? 0;
+          const ok = listing?.gateway_ok === true && !listing?.is_fallback;
+          ctx.setConnectionNotice({
+            message: ok
+              ? `连接已保存。目录返回 ${count} 个模型；尚未验证推理权限。`
+              : `连接已保存，但无法读取模型目录。${normalizeError({ message: listing?.gateway_error })}`,
+            error: !ok,
+          });
+          void Promise.allSettled([refreshHealth(), refreshBots(), refreshContext()]);
+          if (connection.isConnected) ctx.rerender();
+        } catch (err) {
+          setFeedback(`未能保存模型服务。${normalizeError(err)}`, true);
+        } finally {
+          busy = false;
+          for (const control of [providerEl, addressEl, eraseEl, saveConnection]) control.disabled = false;
+          sync();
+        }
+      });
+      sync();
+    }
+
   }
   if (ctx.tab === "bots") {
     $$("[data-bot-id]", root).forEach((btn) => btn.addEventListener("click", () => ctx.setBot(btn.dataset.botId)));

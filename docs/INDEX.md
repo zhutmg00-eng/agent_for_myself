@@ -46,6 +46,7 @@
 
 | 记录 | 内容 |
 |---|---|
+| [`verification/WORKBENCH_032.md`](verification/WORKBENCH_032.md) | 0.3.2 Chief 首屏、统一模型路由选择、主题与桌面验收 |
 | [`verification/WORKBENCH_031.md`](verification/WORKBENCH_031.md) | 0.3.1 工具选择、任务上下文、Flash 4.1 实测与响应式界面 |
 | [`verification/WORKBENCH_030.md`](verification/WORKBENCH_030.md) | 0.3.0 任务发起、附件、真实交付、验收恢复和桌面冒烟 |
 | [`verification/WORKBENCH_020.md`](verification/WORKBENCH_020.md) | 0.2.0 工作台、访问边界、真实模型和 Windows 便携版 |

@@ -7,14 +7,15 @@ import {
 } from "../ui.js";
 import { renderMarkdown } from "../markdown.js";
 import { splitThink, thinkingPanelHTML, bindThinkingPanels, ensureThinkingTicker } from "../thinking.js";
-import { formatModelShort, buildModelSelectOptionsHTML, promptCustomModel, CUSTOM_MODEL_VALUE } from "../models.js";
+import { formatModelShort } from "../models.js";
+import { modelPickerMarkup, mountModelPicker } from "../model_picker.js";
 import { updateSettings } from "../store.js";
 
 const SUGGESTIONS = [
-  { icon: "layers", title: "规划并执行一个多步任务", body: "Chief 先拆解，再调度合适的 Worker。", prompt: "帮我完成一个多步任务：先分析需求并拆解，再分派给合适的成员执行，最后汇总结果。任务：" },
-  { icon: "compass", title: "调研并写成报告", body: "搜索、整理、成稿，一条链路走完。", prompt: "调研这个主题并写一份结构化报告，最后给出结论与建议。主题：" },
-  { icon: "shieldCheck", title: "检查现有项目", body: "读代码、找问题、给出修改建议。", prompt: "检查当前工作区的项目：找出最值得修的三个问题，给出证据和修改建议。范围：" },
-  { icon: "folder", title: "整理工作区文件", body: "盘点、归类、产出清单。", prompt: "盘点当前工作区的文件，按用途归类，指出重复与过期文件，产出一份清单。" },
+  { icon: "layers", title: "规划复杂任务", body: "拆成步骤，交给合适的成员", prompt: "帮我完成一个多步任务：先分析需求并拆解，再分派给合适的成员执行，最后汇总结果。任务：" },
+  { icon: "compass", title: "调研与报告", body: "整理资料，汇总为可交付报告", prompt: "调研这个主题并写一份结构化报告，最后给出结论与建议。主题：" },
+  { icon: "shieldCheck", title: "审阅项目", body: "检查现状，给出证据与建议", prompt: "检查当前工作区的项目：找出最值得修的三个问题，给出证据和修改建议。范围：" },
+  { icon: "folder", title: "盘点工作区", body: "归类文件，编制清单", prompt: "盘点当前工作区的文件，按用途归类，指出重复与过期文件，产出一份清单。" },
 ];
 
 export class ChiefView {
@@ -24,25 +25,40 @@ export class ChiefView {
   }
 
   mount() {
+    this.root.classList.add("chief-view");
     this.root.innerHTML = `
-      <div class="view-head" id="c-head"></div>
+      <div class="view-head chief-head" id="c-head"></div>
       <div class="chat-body" id="c-scroll"><div class="chat-inner" id="c-inner"></div></div>
+      <div class="chief-stage">
+        <div class="chief-intro" hidden>
+          <h1>把任务交给 Chief</h1>
+          <p>说清目标与交付要求，Chief 会组织成员协作，并汇总结果。</p>
+        </div>
       <div class="composer-wrap">
         <div class="composer-inner">
           <div class="composer floating-dock">
-            <textarea id="c-input" rows="1" aria-label="给 Chief 的消息" placeholder="描述你的目标，Chief 会拆解并调度团队执行…"></textarea>
+            <textarea id="c-input" rows="1" aria-label="给 Chief 的消息" placeholder="描述目标、要用的资料，以及期待的交付物…"></textarea>
             <div class="composer-bar">
               <div class="composer-bar-left">
-                <button class="composer-btn" id="c-plus" type="button" title="调度说明" aria-label="提示">${ICONS.spark}</button>
-                <select class="composer-model-select" id="c-model" aria-label="切换模型" title="切换模型">${modelOptionsHTML()}</select>
+                ${modelPickerMarkup("c-model")}
               </div>
               <span class="composer-hint"><kbd>Enter</kbd> 发送 · <kbd>Shift+Enter</kbd> 换行</span>
               <div class="composer-bar-right">
-                <button class="send-btn" id="c-send" type="button" title="发送" aria-label="发送" disabled>${ICONS.send}</button>
+                <button class="send-btn chief-send" id="c-send" type="button" title="发送" aria-label="发送" disabled><span>发送</span>${ICONS.arrowUp}</button>
               </div>
             </div>
           </div>
         </div>
+      </div>
+        <section class="chief-examples" aria-label="任务示例" hidden>${this.welcomeHTML()}</section>
+        <aside class="chief-workflow" aria-label="Chief 协作方式" hidden>
+          <h2>Chief 如何协作</h2>
+          <ol>
+            <li><i aria-hidden="true">${ICONS.layers}</i><div><b>拆解目标</b><small>理清范围与交付要求</small></div></li>
+            <li><i aria-hidden="true">${ICONS.users}</i><div><b>分派工作</b><small>选择合适的成员执行</small></div></li>
+            <li><i aria-hidden="true">${ICONS.check}</i><div><b>汇总结果</b><small>带回结果和待办事项</small></div></li>
+          </ol>
+        </aside>
       </div>`;
     this.el = {
       head: $("#c-head", this.root),
@@ -50,6 +66,7 @@ export class ChiefView {
       inner: $("#c-inner", this.root),
       input: $("#c-input", this.root),
       send: $("#c-send", this.root),
+      start: $$(".chief-intro, .chief-examples, .chief-workflow", this.root),
       modelSelect: $("#c-model", this.root),
     };
     const input = this.el.input;
@@ -66,30 +83,18 @@ export class ChiefView {
       }
     });
     this.el.send.addEventListener("click", () => this.submit());
-    $("#c-plus", this.root).addEventListener("click", () => toast("直接描述目标即可；Chief 会决定拆几个子任务、交给谁。"));
     this.el.scroll.addEventListener("scroll", () => { this.userScrolled = true; });
-    if (this.el.modelSelect) {
-      this.el.modelSelect.addEventListener("change", async (ev) => {
-        let value = ev.target.value;
-        if (value === CUSTOM_MODEL_VALUE) {
-          const custom = await promptCustomModel({ current: state.settings?.model || "" });
-          this.syncModelPill();
-          if (!custom) return;
-          value = custom;
-        }
-        if (!value || value === String(state.settings?.model || "")) {
-          this.syncModelPill();
-          return;
-        }
+    this.modelPicker = mountModelPicker(this.el.modelSelect, {
+      onChange: async (value) => {
         try {
           await updateSettings({ model: value });
           toast(`模型已切换为 ${formatModelShort(value, state.models)}`, "success");
         } catch (err) {
           toast(`切换失败：${err.message}`, "error");
         }
-        this.syncModelPill();
-      });
-    }
+      },
+    });
+    this.bindWelcome();
     ensureThinkingTicker();
     this.update(true);
     if (this.unsub) this.unsub();
@@ -97,7 +102,12 @@ export class ChiefView {
     refreshContext();
   }
 
-  destroy() { if (this.unsub) this.unsub(); this.unsub = null; }
+  destroy() {
+    if (this.unsub) this.unsub();
+    this.unsub = null;
+    this.modelPicker?.destroy();
+    this.root.classList.remove("chief-view", "is-start");
+  }
 
   async submit() {
     const input = this.el.input;
@@ -111,7 +121,10 @@ export class ChiefView {
       await submitChief(text);
     } catch (err) {
       toast(`提交失败：${err.message}`, "error");
-      input.value = text;
+      if (!input.value) {
+        input.value = text;
+        input.dispatchEvent(new Event("input"));
+      }
     }
   }
 
@@ -128,12 +141,7 @@ export class ChiefView {
 
   /** Re-render the model pill options after settings/models refresh. */
   syncModelPill() {
-    if (!this.el.modelSelect) return;
-    const next = String(state.settings?.model || state.health?.model || "");
-    if (this.el.modelSelect.value !== next || !(this.el.modelSelect.options?.length)) {
-      this.el.modelSelect.innerHTML = modelOptionsHTML();
-      this.el.modelSelect.value = next;
-    }
+    this.modelPicker?.update(state.models, state.settings?.model || state.health?.model || "");
   }
 
   renderHead() {
@@ -141,15 +149,23 @@ export class ChiefView {
     const ctx = state.context || {};
     const pct = Number(ctx.usage_percentage || 0);
     const isInfoOn = state.inspector?.type === "chief";
-    this.el.head.innerHTML = `
-      ${avatar("ChiefRouter", 32)}
+    const status = state.chief.active ? "调度中" : "团队调度";
+    const context = Number(ctx.max_context_tokens) > 0
+      ? `${formatTokens(ctx.active_tokens)} / ${formatTokens(ctx.max_context_tokens)} · ${pct.toFixed(1)}%` : "";
+    const next = `
+      <span class="chief-symbol" aria-hidden="true">${ICONS.layers}</span>
       <div class="view-head-main">
-        <div class="view-title">${escapeHtml(chief.name)} <span class="tag">总管</span>${state.chief.active ? `<span class="tag accent">调度中</span>` : ""}</div>
-        <div class="view-sub"><span class="sec-note">${escapeHtml(chief.tagline)} · </span>上下文 ${formatTokens(ctx.active_tokens)} / ${formatTokens(ctx.max_context_tokens || 1_000_000)} (${pct.toFixed(1)}%)</div>
+        <div class="view-title">${escapeHtml(chief.name)}</div>
+        <div class="view-sub">${status}</div>
       </div>
-      <div class="head-actions">
-        <button class="head-btn${isInfoOn ? " is-on" : ""}" id="c-info" title="上下文与用量">${ICONS.chart}<span>用量</span></button>
-      </div>`;
+      <button class="head-btn chief-usage${isInfoOn ? " is-on" : ""}" id="c-info" title="上下文与用量" aria-pressed="${isInfoOn}">
+        ${ICONS.chart}<span>用量</span>${context ? `<span class="chief-usage-figure">${context}</span>` : ""}
+      </button>`;
+    if (this.headMarkup === next) return;
+    const hadFocus = $("#c-info", this.el.head) === document.activeElement;
+    this.headMarkup = next;
+    this.el.head.innerHTML = next;
+    if (hadFocus) $("#c-info", this.el.head).focus();
     $("#c-info", this.el.head).onclick = () => {
       state.inspector = state.inspector?.type === "chief" ? null : { type: "chief" };
       document.dispatchEvent(new CustomEvent("ah:inspector", { detail: state.inspector }));
@@ -159,12 +175,11 @@ export class ChiefView {
   renderBody() {
     const chief = state.chief;
     const near = isNearBottom(this.el.scroll);
-    if (!chief.messages.length && !chief.active && !chief.plan) {
-      this.el.inner.className = "chat-inner is-empty";
-      this.el.inner.innerHTML = this.welcomeHTML();
-      this.bindWelcome();
-      return;
-    }
+    const empty = !chief.messages.length && !chief.active && !chief.plan;
+    this.root.classList.toggle("is-start", empty);
+    this.el.scroll.hidden = empty;
+    for (const el of this.el.start) el.hidden = !empty;
+    if (empty) { if (this.el.inner.innerHTML) this.el.inner.innerHTML = ""; return; }
     this.el.inner.className = "chat-inner";
     const blocks = chief.messages.map((m) => this.messageHTML(m));
     if (chief.plan) blocks.push(this.planHTML(chief.plan));
@@ -273,21 +288,18 @@ export class ChiefView {
 
   welcomeHTML() {
     return `
-      <div class="welcome">
-        <div class="welcome-orb">${avatar("ChiefRouter", 56)}</div>
-        <h1>今天想让团队做什么？</h1>
-        <p>直接陈述目标，Chief 会拆解子任务、调度合适成员并将结果汇总交付。</p>
-        <div class="suggest-grid">
-          ${SUGGESTIONS.map((s, i) => `<button class="suggest-card" data-suggest="${i}" type="button">
-            <span class="suggest-ico" aria-hidden="true">${ICONS[s.icon] || ICONS.spark}</span>
-            <span class="suggest-copy"><b>${escapeHtml(s.title)}</b><span>${escapeHtml(s.body)}</span></span>
-          </button>`).join("")}
-        </div>
+      <h2>从一个示例开始</h2>
+      <div class="chief-example-grid">
+        ${SUGGESTIONS.map((s, i) => `<button class="chief-example" data-suggest="${i}" type="button">
+          <span class="chief-example-icon" aria-hidden="true">${ICONS[s.icon]}</span>
+          <span><b>${escapeHtml(s.title)}</b><small>${escapeHtml(s.body)}</small></span>
+          <span class="chief-example-arrow" aria-hidden="true">${ICONS.arrowRight}</span>
+        </button>`).join("")}
       </div>`;
   }
 
   bindWelcome() {
-    $$("[data-suggest]", this.el.inner).forEach((btn) => {
+    $$("[data-suggest]", this.root).forEach((btn) => {
       btn.onclick = () => {
         const s = SUGGESTIONS[Number(btn.dataset.suggest)];
         this.el.input.value = s.prompt;
@@ -365,17 +377,6 @@ function modelShort() {
 }
 
 /* Options for the chief model pill — grouped catalogue + custom id entry. */
-function modelOptionsHTML() {
-  const selected = String(state.botsById.ChiefRouter?.model || state.settings?.model || state.health?.model || "");
-  return buildModelSelectOptionsHTML(state.models || [], {
-    selected,
-    defaultModel: String(state.health?.model || ""),
-    allowInherit: false,
-    allowCustom: true,
-    compact: true,
-  });
-}
-
 export function chiefInspectorHTML() {
   const ctx = state.context || {};
   const dist = ctx.distribution || {};

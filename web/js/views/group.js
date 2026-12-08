@@ -18,6 +18,7 @@ import { splitThink, thinkingPanelHTML, bindThinkingPanels, ensureThinkingTicker
 import {
   formatModelShort, buildModelSelectOptionsHTML, promptCustomModel, CUSTOM_MODEL_VALUE,
 } from "../models.js";
+import { modelPickerMarkup, mountModelPicker } from "../model_picker.js";
 import { updateSettings } from "../store.js";
 
 const POLICY_LABEL = { shared: "共享全文", summary: "仅摘要", isolated: "各自独立" };
@@ -322,7 +323,7 @@ export class GroupView {
                 <span class="composer-policy-pill" id="composer-policy" title="上下文策略">
                   <span class="policy-dot"></span><span class="policy-text">共享全文</span>
                 </span>
-                <select class="composer-model-select" id="composer-model" aria-label="切换模型" title="切换模型">${modelOptionsHTML()}</select>
+                ${modelPickerMarkup("composer-model")}
               </div>
               <span class="composer-hint"><kbd>Enter</kbd> 发送 · <kbd>Shift+Enter</kbd> 换行 · <kbd>@</kbd> 提及</span>
               <div class="composer-bar-right">
@@ -373,6 +374,7 @@ export class GroupView {
   destroy() {
     if (this.unsub) this.unsub();
     this.unsub = null;
+    this.modelPicker?.destroy();
     if (this.onDocMouseDown) document.removeEventListener("mousedown", this.onDocMouseDown);
     if (this.onInspectorChange) document.removeEventListener("ah:inspector", this.onInspectorChange);
     if (this.onScroll && this.el.scroll) this.el.scroll.removeEventListener("scroll", this.onScroll);
@@ -513,39 +515,23 @@ export class GroupView {
       });
     }
 
-    // Composer model pill: switch the global default model in place.
-    if (this.el.modelText) {
-      this.el.modelText.addEventListener("change", async (ev) => {
-        let value = ev.target.value;
-        if (value === CUSTOM_MODEL_VALUE) {
-          const custom = await promptCustomModel({ current: state.settings?.model || "" });
-          this.syncModelPill();
-          if (!custom) return;
-          value = custom;
-        }
-        if (!value || value === String(state.settings?.model || "")) {
-          this.syncModelPill();
-          return;
-        }
+    this.modelPicker = mountModelPicker(this.el.modelText, {
+      onChange: async (value) => {
         try {
           await updateSettings({ model: value });
           toast(`模型已切换为 ${formatModelShort(value, state.models)}`, "success");
         } catch (err) {
           toast(`切换失败：${err.message}`, "error");
         }
-        this.syncModelPill();
-      });
-    }
+      },
+    });
 
     // Keep the thinking timers honest without store round-trips.
     ensureThinkingTicker();
   }
 
-  /** Re-render the model pill options after settings/models refresh. */
   syncModelPill() {
-    if (!this.el.modelText) return;
-    this.el.modelText.innerHTML = modelOptionsHTML();
-    this.el.modelText.value = String(state.settings?.model || state.health?.model || "");
+    this.modelPicker?.update(state.models, state.settings?.model || state.health?.model || "");
   }
 
   updateScrollBottomButton() {
@@ -613,10 +599,7 @@ export class GroupView {
       if (txt) txt.textContent = POLICY_LABEL[room.context_policy] || "共享全文";
       this.el.policyPill.title = `上下文策略：${POLICY_LABEL[room.context_policy] || "共享全文"} · ${POLICY_HINT[room.context_policy] || ""}`;
     }
-    if (this.el.modelText) {
-      const next = String(state.settings?.model || state.health?.model || "");
-      if (this.el.modelText.value !== next || !(this.el.modelText.options?.length)) this.syncModelPill();
-    }
+    this.syncModelPill();
   }
 
   renderAttachments() {
@@ -1490,19 +1473,6 @@ function modelShort() {
   const raw = state.settings?.model || state.health?.model || "";
   if (!raw) return "pi 内核 · 本地运行";
   return formatModelShort(raw, state.models);
-}
-
-/* Options for the composer model pill — grouped catalogue + custom id entry,
- * fully reusing the upstream models.js helpers. */
-function modelOptionsHTML() {
-  const selected = String(state.settings?.model || state.health?.model || "");
-  return buildModelSelectOptionsHTML(state.models || [], {
-    selected,
-    defaultModel: String(state.health?.model || ""),
-    allowInherit: false,
-    allowCustom: true,
-    compact: true,
-  });
 }
 
 async function loadRoomQuiet(roomId) {

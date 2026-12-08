@@ -1,10 +1,11 @@
 import {
   activeProject, createWorkbenchTask, openRoom, pendingApprovalCount, refreshRooms,
-  roomTitle, sortedRooms, state,
+  roomTitle, sortedRooms, state, updateSettings,
 } from "../store.js";
 import { escapeHtml, avatar, profileFor } from "../avatars.js";
 import { escapeAttr, ICONS, relTime, toast } from "../ui.js";
 import { formatModelShort } from "../models.js";
+import { modelPickerMarkup, mountModelPicker } from "../model_picker.js";
 
 const DRAFT_KEY = "agentfusion:task-draft";
 const MODES = {
@@ -83,7 +84,7 @@ export class WorkspaceView {
             <div class="task-compose-foot">
               <button class="task-link" type="button" data-action="attach" title="最多 3 份文本资料，每份 100 KB">${ICONS.paperclip}添加资料</button>
               <input id="task-picker" type="file" multiple accept=".txt,.md,.csv,.json,.yaml,.yml,.log" hidden>
-              <span class="task-model" id="task-model"></span>
+              ${modelPickerMarkup("task-model")}
               <kbd class="task-submit-key" aria-hidden="true">Ctrl ↵</kbd>
               <button class="task-start" id="task-submit" type="submit" aria-keyshortcuts="Control+Enter Meta+Enter">开始执行 ${ICONS.arrowRight}</button>
             </div>
@@ -109,6 +110,16 @@ export class WorkspaceView {
     </div>`;
     this.prompt = this.root.querySelector("#task-prompt");
     this.prompt.value = draft.prompt;
+    this.modelPicker = mountModelPicker(this.root.querySelector("#task-model"), {
+      onChange: async (value) => {
+        try {
+          await updateSettings({ model: value });
+          toast(`模型已切换为 ${formatModelShort(value, state.models)}`, "success");
+        } catch (err) {
+          toast(`切换失败：${err.message}`, "error");
+        }
+      },
+    });
     this.root.addEventListener("click", this.click);
     this.root.addEventListener("input", this.input);
     this.root.addEventListener("change", this.change);
@@ -118,6 +129,7 @@ export class WorkspaceView {
   }
 
   destroy() {
+    this.modelPicker?.destroy();
     this.root.removeEventListener("click", this.click);
     this.root.removeEventListener("input", this.input);
     this.root.removeEventListener("change", this.change);
@@ -129,6 +141,7 @@ export class WorkspaceView {
   click = async (event) => {
     const button = event.target.closest("button");
     if (!button) return;
+    if (button.closest(".route-picker")) return;
     const { task, action, starter, filter, removeInput } = button.dataset;
     if (task) return openRoom(task).catch((err) => toast(err.message, "error"));
     if (starter != null) {
@@ -161,7 +174,7 @@ export class WorkspaceView {
     } else if (event.target.id === "task-query") {
       this.query = event.target.value.trim().toLowerCase();
       this.limit = 8;
-    }
+    } else return;
     this.update();
   };
 
@@ -243,7 +256,7 @@ export class WorkspaceView {
     const approvalCount = pendingApprovalCount();
     this.root.querySelector("#task-approval-label").textContent = approvalCount ? `待审批 ${approvalCount}` : "审批";
     const model = state.settings?.model || state.health?.model;
-    this.root.querySelector("#task-model").textContent = model ? formatModelShort(model, state.models) : "";
+    this.modelPicker?.update(state.models, model);
     this.root.querySelector("#task-connect").hidden = !(state.health && !state.health.gateway_ok);
     const submit = this.root.querySelector("#task-submit");
     submit.disabled = !draft.prompt.trim() || this.submitting || this.loadingInputs;

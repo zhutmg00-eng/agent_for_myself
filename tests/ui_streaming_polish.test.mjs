@@ -277,11 +277,11 @@ describe("Streaming polish: view integration", () => {
     state.messages[rid] = [{ id: "m1", type: "msg", speaker: "coder", content: "你好", ts: new Date().toISOString() }];
     const view = new GroupView(root);
     view.mount(rid);
-    /* Reuses the upstream models.js catalogue via a native select pill. */
-    const pill = root.querySelector(".composer-model-select");
-    assert.ok(pill, "model pill select present");
-    assert.ok(pill.querySelector("option"), "catalogue options rendered");
-    assert.ok(String(pill.className).includes("composer-model-select"), "pill styled as capsule");
+    const picker = root.querySelector("#composer-model");
+    assert.equal(picker.querySelector(".route-trigger").getAttribute("aria-haspopup"), "dialog");
+    assert.equal(picker.querySelector(".route-trigger").getAttribute("aria-expanded"), "false");
+    assert.ok(picker.querySelector('[role="listbox"]'), "route catalogue listbox present");
+    assert.equal(picker.querySelector(".route-trigger").getAttribute("title"), "workbuddy/deepseek-v4.1-flash");
     view.destroy();
   });
 

@@ -29,6 +29,8 @@
   --surface-2: #202c34;
   --surface-3: #293840;
   --line: #2e3c44;
+  --text: #f0f5f7;
+  --text-2: #c0cbd1;
   --text-3: #a0adb5;
   --data: #83c8d5;
   --data-soft: #223941;
@@ -51,6 +53,8 @@
   box-shadow: none;
 }
 .new-pill-btn:hover { background: var(--hover); }
+[data-theme="dark"] .new-pill-btn { color: var(--text); background: var(--surface); border: 1px solid var(--line); }
+[data-theme="dark"] .new-pill-btn:hover { background: var(--surface-2); }
 .new-pill-btn .shortcut-hint { background: var(--surface-2); color: var(--text-3); }
 .chief-card,
 .chief-card.is-active,

@@ -1,3 +1,4 @@
+import { startUpdateNotifications } from "./updates.js";
 /* App shell: sidebar, rail tooltips, routing, inspector, command search, shortcuts. */
 
 import {
@@ -661,6 +662,7 @@ async function start() {
     render();
   });
   await boot();
+  startUpdateNotifications();
   if (restoredTask && state.roomById[restoredTask]?.settings?.workbench) {
     openRoom(restoredTask).catch((err) => toast(err.message, "error"));
   }

@@ -1,3 +1,4 @@
+import { bindUpdateSettings, updateSettingsHTML } from "../updates.js";
 import { PROVIDER_PRESETS, PROVIDER_GROUPS, providerKind, editableProviderUrl } from "../provider_presets.js";
 /* Settings — modern multi-tab modal (Milestone 2 Architecture). */
 
@@ -475,6 +476,7 @@ function generalTab() {
   return `
     ${header("通用", "pi 内核、模型、自动化引擎与界面")}
     <div class="settings-body">
+      ${updateSettingsHTML()}
       ${modelConnectionHTML(s, opts, current)}
       ${engineSection()}
       ${automationSection()}
@@ -1439,6 +1441,7 @@ function bindContent(root, ctx) {
   }
 
   if (ctx.tab === "general") {
+    bindUpdateSettings(root);
     $("#open-data", root)?.addEventListener("click", () => window.harnessWindow?.openDataDir?.());
     $("#open-log", root)?.addEventListener("click", () => window.harnessWindow?.openLog?.());
     $("#me-avatar", root)?.addEventListener("click", async () => {

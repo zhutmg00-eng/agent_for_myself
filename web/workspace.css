@@ -443,3 +443,24 @@
   .settings-modal .settings-nav button { flex: 0 0 auto; min-height: 40px; white-space: nowrap; }
   .provider-actions :is(button,label) { min-height: 40px; }
 }
+
+.update-notice {
+  position: fixed; right: max(12px, env(safe-area-inset-right)); bottom: max(18px, env(safe-area-inset-bottom));
+  z-index: 39; width: max-content; max-width: calc(100vw - 24px); padding: 12px 14px;
+  color: var(--text); background: var(--surface); border: 1px solid var(--data-border); border-radius: 8px;
+  box-shadow: 0 8px 26px rgb(23 42 49 / 12%);
+}
+.update-notice[hidden] { display: none; }
+.update-notice p, [data-update-state] { margin: 0; overflow-wrap: anywhere; }
+.update-notice p { margin-bottom: 8px; font-weight: 600; }
+.update-notice-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+[data-update-settings] a, .update-notice a { text-decoration: none; }
+[data-update-settings] :is(a,button,input):focus-visible, .update-notice :is(a,button):focus-visible {
+  outline: 2px solid var(--data); outline-offset: 2px;
+}
+[data-update-auto] { accent-color: var(--data); width: 18px; height: 18px; }
+@media (max-width: 600px) {
+  .update-notice { left: 12px; right: 12px; width: auto; }
+  [data-update-settings] .set-row { flex-wrap: wrap; }
+  [data-update-settings] :is(a,button), .update-notice :is(a,button) { min-height: 40px; }
+}

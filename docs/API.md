@@ -4,6 +4,8 @@
 
 | 方法和路径 | 用途 |
 | --- | --- |
+| `GET /api/update/status`（可加 `?refresh=1`） | 读取 GitHub 公开正式发布的版本状态，返回官方发布页；不下载安装包 |
+| `GET` / `PUT /api/update/preferences` | 查询或保存本机自动提醒和已关闭提醒的版本 |
 | `GET /api/health` | 服务版本、网关、内核、模块就绪状态 |
 | `POST /api/workbench/tasks` | 用 `prompt`、`preset`、32 位十六进制 `request_id` 及可选 `project_id`、`inputs` 创建并执行任务；同一请求 ID 重试返回同一任务 |
 | `POST /api/workbench/tasks/:id/accept` | 将待验收任务标记为已验收 |

@@ -49,6 +49,7 @@ import {
 import { createLogger, readTail } from "../log.js";
 import { EventBus } from "../events.js";
 import { PerfMonitor } from "../perf_monitor.js";
+import { createUpdateChecker } from "../update_status.js";
 import { normalizeProviderSettings } from "../engine/provider_config.js";
 import { acceptableModelId, verifyProviderCompletion } from "../engine/provider_verify.js";
 import { checkedApiKey, createProviderVault } from "../provider_credentials.js";
@@ -369,6 +370,7 @@ export async function createApp(options = {}) {
   const app = {
     startedAt: Date.now(),
     version: APP_VERSION,
+    updateChecker: createUpdateChecker({ currentVersion: APP_VERSION, fetchImpl: options.updateFetch }),
     host: options.host || HOST,
     port: null,
     store: null,
@@ -2880,6 +2882,34 @@ function badPathId(decoded) {
 async function handleApi(app, req, res, url) {
   const method = req.method || "GET";
   const pathname = url.pathname;
+
+  if (pathname === "/api/update/preferences" && (method === "GET" || method === "PUT")) {
+    if (!app.store?.getKV || !app.store?.setKV) return sendJson(res, 503, { error: "更新偏好暂时不可用。" });
+    let previous = {};
+    try { previous = JSON.parse(app.store.getKV("update_preferences_v1") || "{}") || {}; } catch { /* old or invalid data */ }
+    const validDismissal = value => typeof value === "string" && /^(?:0|[1-9][0-9]{0,7})\.(?:0|[1-9][0-9]{0,7})\.(?:0|[1-9][0-9]{0,7})$/.test(value);
+    const prefs = { enabled: previous.enabled !== false, dismissed_version: validDismissal(previous.dismissed_version) ? previous.dismissed_version : null };
+    if (method === "PUT") {
+      const update = await readJson(req);
+      if (!update || typeof update !== "object" || Array.isArray(update) ||
+          (Object.hasOwn(update, "enabled") && typeof update.enabled !== "boolean") ||
+          (Object.hasOwn(update, "dismissed_version") && update.dismissed_version !== null && !validDismissal(update.dismissed_version))) {
+        return sendJson(res, 400, { error: "更新偏好无效。" });
+      }
+      if (Object.hasOwn(update, "enabled")) prefs.enabled = update.enabled;
+      if (Object.hasOwn(update, "dismissed_version")) prefs.dismissed_version = update.dismissed_version;
+      app.store.setKV("update_preferences_v1", JSON.stringify(prefs));
+    }
+    res.setHeader("Cache-Control", "no-store");
+    return sendJson(res, 200, prefs);
+  }
+
+  if (method === "GET" && pathname === "/api/update/status") {
+    if (!app.updateChecker) app.updateChecker = createUpdateChecker({ currentVersion: APP_VERSION });
+    const status = await app.updateChecker.check({ refresh: url.searchParams.get("refresh") === "1" });
+    res.setHeader("Cache-Control", "no-store");
+    return sendJson(res, 200, status);
+  }
 
   if (method === "POST" && pathname === "/api/workbench/tasks") {
     const result = await createWorkbenchTask(app, await readJson(req));

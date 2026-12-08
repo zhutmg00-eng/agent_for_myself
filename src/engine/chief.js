@@ -286,7 +286,7 @@ export class ChiefRunner {
           sessionKey: "chief",
           modelId: model.id,
           supportsLongTtl: Boolean(model.compat?.supportsLongCacheRetention),
-          supportsPromptCacheKey: supportsPromptCacheKey(model.baseUrl),
+          supportsPromptCacheKey: supportsPromptCacheKey(model.baseUrl, this.engine?.provider),
           tracker: cacheTracker,
           compactor,
           onMetrics: reportCacheMetrics,

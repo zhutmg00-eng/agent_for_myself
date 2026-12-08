@@ -46,6 +46,17 @@ test("provider settings expose only secret status; discovery and explicit test a
       if (options.method === "POST") return Response.json({ choices: [{ message: { role: "assistant", content: "OK" } }] });
       return new Response(null, { status: 404 });
     }
+    if (host === "opencode.ai") {
+      assert.equal(token, "Bearer synthetic-opencode-key");
+      const base = "https://opencode.ai/inference/openai/v1";
+      if (options.method === "POST") {
+        assert.equal(url, base + "/responses");
+        assert.equal(JSON.parse(options.body).model, "opencode-response-test");
+        return Response.json({ object: "response", status: "completed", output: [{ type: "message", role: "assistant" }] });
+      }
+      assert.equal(url, "https://opencode.ai/inference/v1/models");
+      return Response.json({ data: [{ id: "opencode-response-test", api: { responses: { base_url: base } } }] });
+    }
     return new Response(null, { status: 503 });
   };
   const options = { host: "127.0.0.1", port: 0, skipGateway: true, providerCrypto, providerFetch };
@@ -94,6 +105,15 @@ test("provider settings expose only secret status; discovery and explicit test a
   assert.equal((await (await req("/api/settings")).json()).model, "glm-manual");
   assert.equal((await (await req("/api/settings")).json()).api_key_configured, true);
   assert.equal((await put({ api_key: "" })).json.api_key_configured, false);
+  assert.deepEqual((await (await req("/api/models")).json()).data, []);
+  result = await put({provider: "opencode", api_key: "synthetic-opencode-key"});
+  assert.equal(result.json.model, "opencode-response-test");
+  const responseCheck = await (await req("/api/models/verify", "POST", { model: "opencode-response-test", modelApi: "openai-completions" })).json();
+  assert.equal(responseCheck.ok, true);
+  assert.equal(seen.filter((e) => e.host === "opencode.ai" && e.method === "POST").length, 1);
+  result = await put({provider: "ollama", gateway_url: "http://127.0.0.1:11154/v1"});
+  assert.equal(result.status, 200);
+  assert.equal(result.json.model, "");
   assert.deepEqual((await (await req("/api/models")).json()).data, []);
   assert.ok(!seen.some((e) => e.host !== "api.openai.com" && e.hasOpenAiKey), "Do not send a previous account key to another origin");
 });

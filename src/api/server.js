@@ -910,13 +910,18 @@ async function disposeApp(app) {
 
 /* ------------------------------------------------------------------ models */
 
+function mayUseLegacyModelFallback(app) {
+  const connection = app.providerConnection;
+  return !connection || (connection.provider === "custom" && connection.loopback && !providerKey(app, connection));
+}
+
 function currentModel(app) {
   const engine = app.engine;
   if (engine?.defaultModelId) return String(engine.defaultModelId);
   const fromEngine = engine?.defaultModel;
   if (typeof fromEngine === "string" && fromEngine.trim()) return fromEngine.trim();
   if (fromEngine && typeof fromEngine === "object" && fromEngine.id) return String(fromEngine.id);
-  if (app.providerConnection && !app.providerConnection.loopback) return "";
+  if (!mayUseLegacyModelFallback(app)) return "";
   const stored = readStoredSettings(app);
   if (stored?.model) return String(stored.model);
   return DEFAULT_MODEL;
@@ -928,7 +933,7 @@ function modelCatalog(app) {
     const status = app.engine?.gatewayStatus || {};
     return { models, isFallback: !status.ok || Boolean(status.isFallback) };
   }
-  if (app.providerConnection && !app.providerConnection.loopback) return { models: [], isFallback: true };
+  if (!mayUseLegacyModelFallback(app)) return { models: [], isFallback: true };
   const modelsJson = readJsonQuiet(path.join(DIRS.sharedAgent, "models.json"));
   const providers = modelsJson?.providers;
   if (providers && typeof providers === "object") {
@@ -1591,7 +1596,7 @@ function settingsView(app) {
     if (value !== undefined) out[key] = value;
   }
   delete out.manual_model_verified;
-  out.model = currentModel(app) || (app.providerConnection?.loopback ? (out.model || "") : "");
+  out.model = currentModel(app) || (mayUseLegacyModelFallback(app) ? (out.model || "") : "");
   out.provider = app.providerConnection?.provider || "custom";
   out.gateway_url = app.providerConnection?.gatewayUrl || out.gateway_url || GATEWAY_URL;
   Object.assign(out, app.providerVault?.state(app.providerConnection) || { api_key_configured: false, credential_persistence: "none" });
@@ -3017,7 +3022,11 @@ async function handleApi(app, req, res, url) {
     if (!acceptableModelId(body.model)) return sendJson(res, 400, { error: "模型 ID 无效。" });
     const conn = app.providerConnection;
     const apiKey = providerKey(app, conn);
-    const answer = await verifyProviderCompletion({ ...conn, apiKey }, body.model, app.providerFetch);
+    const active = app.engine;
+    const modelApi = active?.provider === conn.provider && active.gatewayUrl === conn.gatewayUrl
+      ? active.models?.find((entry) => entry.id === body.model && entry.source === "catalog")?.api
+      : undefined;
+    const answer = await verifyProviderCompletion({ ...conn, apiKey }, body.model, app.providerFetch, { modelApi });
     if (answer.ok && app.providerConnection === conn && providerKey(app, conn) === apiKey) {
       if (app.verifiedModelIds.size >= 128) app.verifiedModelIds.clear();
       app.verifiedModelIds.add(body.model);

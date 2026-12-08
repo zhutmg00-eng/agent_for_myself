@@ -8,9 +8,9 @@ AgentFusion 是面向本地项目的多智能体桌面工作台。描述要做�
 
 ## Windows 安装版
 
-拿到 `AgentFusion-<版本>-win-x64-setup.exe` 后双击运行。安装包已包含桌面运行时，不必另装 Node.js。按引导选安装位置和**非 C 盘数据目录**，安装后从开始菜单打开 AgentFusion。已有便携版用户可选择原数据根来继续使用已有任务。安装前请先退出旧窗口；卸载不会删除数据目录。
+在 [GitHub Releases](https://github.com/zhutmg00-eng/agent_for_myself/releases) 的 Assets 下载 `AgentFusion-<版本>-win-x64-setup.exe` 后双击运行。安装包已包含桌面运行时，不必另装 Node.js。按引导选安装位置和**非 C 盘数据目录**，安装后从开始菜单打开 AgentFusion。已有便携版用户可选择原数据根来继续使用已有任务。安装前请先退出旧窗口；卸载不会删除数据目录。
 
-只剩 C 盘的电脑需要先连接可写的本地非 C 盘（例如外接盘）。安装包不附带模型、API 密钥或第三方网关。本仓库的构建说明不代表 Windows 安装包已经公开发布。
+只剩 C 盘的电脑需要先连接可写的本地非 C 盘（例如外接盘）。安装包不附带模型、API 密钥或第三方网关。公开试用版目前未作代码签名，可用同页的 `.sha256` 校验文件核对下载。
 
 ## 从源码运行
 
@@ -38,9 +38,9 @@ npm start -- --data-root D:\AgentFusion-dev
 
 ## 连接模型
 
-在**设置 → 通用**选择 OpenAI、DeepSeek、智谱 GLM 或 Google Gemini 预设，然后填写对应服务的 API 密钥；也可填写任意兼容 OpenAI Chat Completions 的自定义地址，包括已有的本地网关。不需要另装网关即可直连官方 API。AgentFusion 一次使用一个 API 端点。
+在**设置 → 通用**选择模型服务：支持 OpenAI、DeepSeek、智谱 GLM、Google Gemini 等官方 API，也有 OpenCode Models／Go、OpenRouter 等聚合服务，以及 Ollama、LM Studio 本地接口。线上服务填写对应 API 密钥；本地服务需先启动。未列出的服务可填兼容 OpenAI Chat Completions 的自定义地址。AgentFusion 一次使用一个 API 端点。
 
-能读取账户的模型列表时，从中选择模型；服务不提供列表或目标模型未列出时，可手动填模型 ID。能列出模型只说明目录可读，首次接入建议再验证实际调用。网页聊天账号或订阅不能代替 API 密钥。详见[模型连接与排错](docs/OPERATIONS.md#连接模型)。
+能读取服务的模型目录时，从中选择模型；服务不提供列表或目标模型未列出时，可手动填模型 ID。能列出模型只说明目录可读，首次接入建议再验证实际调用。网页聊天账号或订阅不能代替 API 密钥。详见[模型连接与排错](docs/OPERATIONS.md#连接模型)。
 
 ## 验证与打包
 
@@ -68,5 +68,5 @@ npm start -- --data-root D:\AgentFusion-dev
 - [操作与部署手册](docs/OPERATIONS.md)
 - [HTTP 与事件接口](docs/API.md)
 - [架构、开发和历史设计索引](docs/INDEX.md)
-- [测试说明](tests/README.md)
+- [测试说明](tests/README.md)与 [0.3.4 试用版验证范围](docs/verification/WORKBENCH_034.md)
 - [MIT 许可证](LICENSE)

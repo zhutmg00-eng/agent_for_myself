@@ -4,7 +4,7 @@ import path from "node:path";
 import { DIRS, GATEWAY_URL, GATEWAY_ORIGIN, DEFAULT_MODEL, assertNotC, ensureDirs } from "../config.js";
 import { createLogger } from "../log.js";
 import { loadPi } from "./pi.js";
-import { isLoopbackUrl, normalizeProviderSettings } from "./provider_config.js";
+import { isLoopbackUrl, isOpenCodeProvider, providerCatalogUrl, normalizeProviderSettings } from "./provider_config.js";
 export { normalizeProviderSettings, PROVIDER_ENDPOINTS } from "./provider_config.js";
 
 const log = createLogger("engine.runtime");
@@ -297,6 +297,7 @@ export function buildModelsJson(models, gatewayUrl = GATEWAY_URL) {
         maxTokens: Number(m.maxTokens || m.max_output_tokens || 16384),
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       };
+      if (m.compat) entry.compat = m.compat;
       if (transport.api !== "openai-completions") {
         entry.api = transport.api;
         entry.baseUrl = transport.baseUrl;
@@ -377,6 +378,29 @@ function extractModelList(body) {
   return [];
 }
 
+function openCodeProtocol(record, selectedBase) {
+  const api = record.api;
+  // A missing map or a different URL is not evidence this model supports our transport.
+  if (!api || typeof api !== "object") return null;
+  if (api["chat-completions"]?.base_url === selectedBase) return "openai-completions";
+  if (api.responses?.base_url === selectedBase) return "openai-responses";
+  return null;
+}
+
+function withProviderCompatibility(model, config) {
+  const { provider, gatewayUrl, loopback, apiKey } = config;
+  if (model.api !== "openai-completions" || provider === "openai" ||
+      (provider === "custom" && loopback && !apiKey) || new URL(gatewayUrl).origin === "https://api.openai.com") return model;
+  return {
+    ...model,
+    compat: {
+      supportsStore: false, supportsDeveloperRole: false,
+      maxTokensField: provider === "groq" ? "max_completion_tokens" : "max_tokens",
+      supportsReasoningEffort: ["openrouter", "groq"].includes(provider),
+    },
+  };
+}
+
 export async function fetchGatewayModels(opts = {}) {
   const started = Date.now();
   let endpoint = "";
@@ -384,7 +408,7 @@ export async function fetchGatewayModels(opts = {}) {
   let config;
   try { config = normalizeProviderSettings(opts); } catch (err) { return result([], err.message); }
   const { provider, gatewayUrl, apiKey, loopback } = config;
-  endpoint = `${gatewayUrl}/models`;
+  endpoint = providerCatalogUrl(config);
   if (!apiKey && !loopback) return result([], "API key is required");
   const timeoutMs = opts.timeoutMs || 8000;
   const doFetch = opts.fetchImpl || globalThis.fetch;
@@ -420,6 +444,9 @@ export async function fetchGatewayModels(opts = {}) {
     for (const row of raw) {
       const m = typeof row === "string" ? { id: row } : row;
       if (!m || typeof m !== "object") continue;
+      if (m.capabilities?.completion_chat === false || /^(?:embedding|embeddings|moderation|transcription|image|video|rerank|speech)$/i.test(m.type || "")) continue;
+      const opencodeProtocol = isOpenCodeProvider(provider) ? openCodeProtocol(m, gatewayUrl) : null;
+      if (isOpenCodeProvider(provider) && !opencodeProtocol) continue;
       if (native && !(Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))) continue;
       let id = String(m.id || m.model || m.name || "").trim();
       if (provider === "gemini") id = id.replace(/^models\//, "");
@@ -427,14 +454,16 @@ export async function fetchGatewayModels(opts = {}) {
       if (!loopback && /(?:^|[/_-])(?:embedding|embed|rerank|moderation|tts|whisper|image|imagen|veo|dall-e|realtime|video|audio)(?:$|[-_.\d])/i.test(id)) continue;
       ids.add(id);
       const safe = (v) => typeof v === "string" && (!apiKey || !v.includes(apiKey)) ? v : undefined;
-      models.push({ ...normalizeModel({
-        id, display_name: safe(m.display_name || m.displayName), owned_by: safe(m.owned_by),
-        reasoning: typeof m.reasoning === "boolean" ? m.reasoning : undefined,
-        context_length: Number(m.context_length || m.contextWindow || m.inputTokenLimit) || undefined,
-        max_output_tokens: Number(m.max_output_tokens || m.maxTokens || m.outputTokenLimit) || undefined,
-        modalities: { input: Array.isArray(m.modalities?.input) ? m.modalities.input.filter((i) => ["text", "image"].includes(i)) : undefined },
-        tool_call: typeof m.tool_call === "boolean" ? m.tool_call : undefined,
-      }, models.length, gatewayUrl, loopback && !apiKey), source: "catalog" });
+      const model = normalizeModel({
+        id, display_name: safe(m.display_name || m.displayName || m.name), owned_by: safe(m.owned_by),
+        reasoning: typeof m.reasoning === "boolean" ? m.reasoning : typeof m.capabilities?.reasoning?.supported === "boolean" ? m.capabilities.reasoning.supported : undefined,
+        context_length: Number(m.context_length || m.contextWindow || m.inputTokenLimit || m.limit?.context) || undefined,
+        max_output_tokens: Number(m.max_output_tokens || m.maxTokens || m.outputTokenLimit || m.limit?.output || m.top_provider?.max_completion_tokens) || undefined,
+        modalities: { input: Array.isArray(m.modalities?.input) ? [...new Set(m.modalities.input.map((i) => typeof i === "string" && i.startsWith("image/") ? "image" : i).filter((i) => ["text", "image"].includes(i)))] : undefined },
+        tool_call: typeof m.tool_call === "boolean" ? m.tool_call : typeof m.capabilities?.tools?.supported === "boolean" ? m.capabilities.tools.supported : undefined,
+      }, models.length, gatewayUrl, provider === "custom" && loopback && !apiKey);
+      if (opencodeProtocol) model.api = opencodeProtocol;
+      models.push(withProviderCompatibility({ ...model, source: "catalog" }, config));
     }
     return result(models, models.length ? undefined : "empty catalog", { status });
   } catch {
@@ -470,12 +499,13 @@ function stripProvider(id) {
 
 // The SDK accepts a per-request fetch. Bind both the model and the network request
 // to the selected endpoint, and never hand vendor error bodies to session/logging code.
-function boundRuntime(runtime, gatewayUrl) {
-  const expected = gatewayUrl + "/chat/completions";
-  const lockedFetch = async (input, init) => {
+function boundRuntime(runtime, { gatewayUrl, apiKey }) {
+  const lockedFetch = (expected) => async (input, init) => {
     const url = typeof input === "string" || input instanceof URL ? String(input) : input.url;
     if (url !== expected) throw new Error("Model request is outside the configured endpoint");
-    const response = await globalThis.fetch(input, { ...init, redirect: "error" });
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    if (!apiKey) headers.delete("authorization");
+    const response = await globalThis.fetch(input, { ...init, headers, redirect: "error" });
     if (response.ok) return response;
     // Some gateways echo headers or the entire request in an error body.
     await response.body?.cancel().catch(() => {});
@@ -491,7 +521,8 @@ function boundRuntime(runtime, gatewayUrl) {
         const current = model?.provider === PROVIDER_ID ? target.getModel(PROVIDER_ID, model.id) : undefined;
         if (!current || model.baseUrl !== gatewayUrl) throw new Error("Model is not registered for the active API connection");
         const { apiKey, env, headers, transformHeaders, fetch, ...rest } = options || {};
-        return fn.call(target, current, context, { ...rest, fetch: lockedFetch });
+        const expected = current.baseUrl + (current.api === "openai-responses" ? "/responses" : "/chat/completions");
+        return fn.call(target, current, context, { ...rest, fetch: lockedFetch(expected) });
       };
     },
   });
@@ -515,13 +546,13 @@ export async function createEngine(opts = {}) {
   let revision = 0;
   let modelRuntime;
 
-  const legacyLocal = (c) => c.loopback && !c.apiKey;
+  const legacyLocal = (c) => c.provider === "custom" && c.loopback && !c.apiKey;
   const manualModel = (id, list, c) => {
     const wanted = stripProvider(id);
     if (!wanted || !/^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,199}$/.test(wanted) ||
         (c.apiKey && wanted.includes(c.apiKey))) return null;
     const found = list.find((m) => m.id === wanted);
-    return found || { ...normalizeModel({ id: wanted }, list.length, c.gatewayUrl, legacyLocal(c)), source: "manual" };
+    return found || withProviderCompatibility({ ...normalizeModel({ id: wanted }, list.length, c.gatewayUrl, legacyLocal(c)), source: "manual" }, c);
   };
   const modelRef = (id) => id ? modelRuntime?.getModel(PROVIDER_ID, id) : undefined;
   const defaultModelRef = () => modelRef(selected) ||
@@ -550,7 +581,7 @@ export async function createEngine(opts = {}) {
     });
     if (list.length && (next.apiKey || next.loopback)) {
       const definition = buildModelsJson(list, next.gatewayUrl).providers[PROVIDER_ID];
-      if (next.apiKey) delete definition.compat;
+      if (!legacyLocal(next)) delete definition.compat;
       if (next.provider === "gemini") {
         definition.compat = {
           supportsStore: false,
@@ -562,7 +593,7 @@ export async function createEngine(opts = {}) {
       runtime.registerProvider(PROVIDER_ID, definition);
       await runtime.setRuntimeApiKey(PROVIDER_ID, next.apiKey || "agentfusion-loopback");
     }
-    return next.apiKey ? boundRuntime(runtime, next.gatewayUrl) : runtime;
+    return legacyLocal(next) ? runtime : boundRuntime(runtime, next);
   }
   function persistCatalog() {
     try { writeModelsJson(models, config.gatewayUrl); }
@@ -610,10 +641,10 @@ export async function createEngine(opts = {}) {
         const entry = manualModel(id, list, next);
         if (entry && !list.includes(entry)) list.push(entry);
       }
-    } else if (next.apiKey && Object.hasOwn(settings, "model") && selected) {
+    } else if ((next.apiKey || next.loopback) && Object.hasOwn(settings, "model") && selected) {
       const entry = manualModel(selected, list, next);
       if (entry && !list.includes(entry)) list.push(entry);
-    } else if (next.apiKey && selected) {
+    } else if ((next.apiKey || next.loopback) && selected) {
       // Preserve only explicitly registered models; do not resurrect persisted legacy bot IDs.
       const prior = models.find((m) => m.id === selected && m.source === "manual");
       if (prior && !list.some((m) => m.id === selected)) list.push(prior);

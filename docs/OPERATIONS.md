@@ -43,7 +43,7 @@ npm start -- --data-root D:\AgentFusion --port 8720
 
 ### 连接模型
 
-在**设置 → 通用**选择供应商预设，填入该服务签发且有模型权限的 API 密钥。默认地址可通过自定义兼容 API 覆盖，例如切换到服务商指定的产品端点或已有的本地网关。网页聊天登录凭据或网页订阅不能代替 API 密钥；调用额度、权限和收费以供应商为准。
+在**设置 → 通用**选择供应商预设，填入该服务签发且有模型权限的 API 密钥。使用服务商给出的其他地区或产品地址时，请选自定义兼容 API。百炼新工作空间可按官方文档将专属域名填入自定义。Ollama 和 LM Studio 需要启动本地服务器并准备模型；仅当本地服务器启用认证时才需要密钥。网页聊天登录凭据或网页订阅不能代替 API 密钥；调用额度、权限和收费以供应商为准。
 
 | 选项 | 默认 API 基础地址 | 官方说明 |
 | --- | --- | --- |
@@ -51,9 +51,23 @@ npm start -- --data-root D:\AgentFusion --port 8720
 | DeepSeek | `https://api.deepseek.com/v1` | [DeepSeek API 快速开始](https://api-docs.deepseek.com/) |
 | 智谱 GLM | `https://open.bigmodel.cn/api/paas/v4` | [智谱 AI 快速开始](https://docs.bigmodel.cn/cn/guide/start/quick-start) |
 | Google Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | [Gemini 的 OpenAI 兼容接口](https://ai.google.dev/gemini-api/docs/openai) |
+| OpenCode Models | `https://opencode.ai/inference/openai/v1` | [OpenCode Inference API](https://opencode.ai/docs/console/api/inference) |
+| OpenCode Go | `https://opencode.ai/inference/go/openai/v1` | [OpenCode Go](https://opencode.ai/docs/console/go) |
+| OpenRouter | `https://openrouter.ai/api/v1` | [OpenRouter API](https://openrouter.ai/docs/api/reference/overview) |
+| Groq | `https://api.groq.com/openai/v1` | [Groq OpenAI 兼容接口](https://console.groq.com/docs/openai) |
+| Mistral | `https://api.mistral.ai/v1` | [Mistral 模型目录](https://docs.mistral.ai/api/endpoint/models) |
+| Kimi（Moonshot） | `https://api.moonshot.cn/v1` | [Kimi Chat API](https://platform.moonshot.cn/docs/api/chat) |
+| 通义千问（阿里云百炼） | `https://dashscope.aliyuncs.com/compatible-mode/v1` | [百炼 OpenAI 兼容接口](https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope.md) |
+| 硅基流动 | `https://api.siliconflow.cn/v1` | [硅基流动模型列表](https://docs.siliconflow.cn/cn/api-reference/models/list-models) |
+| xAI（Grok） | `https://api.x.ai/v1` | [xAI API](https://docs.x.ai/docs/api-reference) |
+| Z.ai（国际 GLM） | `https://api.z.ai/api/paas/v4` | [Z.ai Chat Completions](https://docs.z.ai/api-reference/llm/chat-completion) |
+| Ollama（本地） | `http://127.0.0.1:11434/v1` | [Ollama OpenAI 兼容接口](https://docs.ollama.com/api/openai-compatibility) |
+| LM Studio（本地） | `http://127.0.0.1:1234/v1` | [LM Studio OpenAI 兼容接口](https://lmstudio.ai/docs/developer/openai-compat) |
 | 自定义兼容 API | 按服务文档填写 | 需要支持 OpenAI 形态的 `POST <基础地址>/chat/completions`；不要把完整调用路径填入基础地址 |
 
-AgentFusion 一次使用一个端点，不会在供应商之间自动切换。同一端点上可列出的模型取决于服务和账户权限。设置页用配置的凭据读取 `GET <基础地址>/models`，并非展示供应商的全量模型。如果服务不提供目录，或列表没有目标模型，仍可输入服务给出的准确模型 ID。
+AgentFusion 一次使用一个端点，不会在供应商之间自动切换。设置页优先读取供应商的模型目录；通常是 `GET <基础地址>/models`，OpenCode 和 Gemini 等使用各自的目录路径。部分服务返回公开目录，不表示当前账户可以调用所有列出的模型。若取不到目录或没有目标模型，可手动输入准确的模型 ID 并点击「测试推理」。
+
+OpenCode 预设接入的是 [OpenCode Console 的推理 API](https://opencode.ai/docs/console/api/inference)，不是 OpenCode CLI，也不读取 CLI 登录凭据。OpenCode 列表只展示工作台支持协议的模型，不等于全部商品目录。Anthropic Claude 可从 OpenRouter 或提供 Claude 的其他兼容服务接入；不要将 Anthropic 原生 Messages 地址填入自定义 Chat Completions 选项。
 
 **列表读取成功不等于实测生成成功。** 首次接入请验证该模型能正常生成；使用多智能体任务时，再检查其流式响应和函数工具调用是否符合任务要求。各供应商和模型的能力不完全相同。
 

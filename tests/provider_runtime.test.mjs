@@ -10,7 +10,7 @@ import { optimizeProviderPayload } from "../src/engine/cache_optimizer.js";
 test("OpenAI-specific cache keys are not emitted to other public APIs; prefix tracking remains active", () => {
   const payload = { model: "demo", messages: [{ role: "system", content: "System text." }, { role: "user", content: "Hello." }] };
   for (const [provider, baseUrl] of Object.entries({...PROVIDER_ENDPOINTS, gateway: "http://127.0.0.1:9000/v1", custom: "https://example.test/v1"})) {
-    const result = optimizeProviderPayload(payload, { supportsPromptCacheKey: supportsPromptCacheKey(baseUrl) });
+    const result = optimizeProviderPayload(payload, { supportsPromptCacheKey: supportsPromptCacheKey(baseUrl, provider) });
     assert.equal("prompt_cache_key" in result.payload, ["openai", "gateway"].includes(provider), provider);
     assert.ok(result.prefixHash, provider);
   }
@@ -112,4 +112,83 @@ test("real SDK completion uses the key in memory and cannot reuse stale model en
     server.closeAllConnections();
     await new Promise((resolve)=>server.close(resolve));
   }
+});
+
+test("OpenCode contracts distinguish Models and Go catalog routes, and preserve each supported transport", async () => {
+  for (const [provider, catalog] of [
+    ["opencode", "https://opencode.ai/inference/v1/models"],
+    ["opencode-go", "https://opencode.ai/inference/go/v1/models"],
+  ]) {
+    const base = PROVIDER_ENDPOINTS[provider];
+    assert.equal(normalizeProviderSettings({ gatewayUrl: base }).provider, provider);
+    assert.equal(normalizeProviderSettings({ gatewayUrl: catalog }).gatewayUrl, base);
+    assert.throws(() => normalizeProviderSettings({ provider, gatewayUrl: base + "-fake" }), /does not match/);
+    const apiKey = "opencode-offline-test";
+    const result = await fetchGatewayModels({ provider, apiKey, fetchImpl: async (url, opts) => {
+      assert.equal(url, catalog);
+      assert.equal(opts.headers.authorization, "Bearer " + apiKey);
+      assert.equal(opts.redirect, "error");
+      return { ok:true, status:200, json:async () => ({ data:[
+        { id:"deepseek-v4.1", type:"chat", limit:{ context:1_000_000, output:32_000 }, modalities:{input:["text","image/png"]}, api:{"chat-completions":{base_url:base}} },
+        { id:"gpt-example", type:"chat", api:{ responses:{base_url:base} } },
+        { id:"unsupported-claude", type:"chat", api:{ messages:{base_url:base} } },
+        { id:"untrusted-route-model", type:"chat", api:{ responses:{base_url:"https://wrong.invalid/v1"} } },
+        { id:"unsupported-embed", type:"embeddings", api:{"chat-completions":{base_url:base}} },
+      ] }) };
+    } });
+    assert.deepEqual(result.models.map(m=>[m.id,m.api]), [["deepseek-v4.1","openai-completions"],["gpt-example","openai-responses"]]);
+    assert.equal(result.models[0].contextWindow, 1_000_000);
+    assert.deepEqual(result.models[0].input, ["text", "image"]);
+    assert.equal(result.models[0].compat.supportsStore, false);
+    assert.equal(result.models[0].compat.supportsDeveloperRole, false);
+    assert.equal(result.models[0].compat.maxTokensField, "max_tokens");
+  }
+});
+test("OpenCode Responses selection streams via exact Responses path and verifies via the same transport", async () => {
+  const provider = "opencode-go", base = PROVIDER_ENDPOINTS[provider], apiKey = "opencode-offline-test";
+  const id = "gpt-responses-test";
+  const row = { id, type:"chat", api:{responses:{base_url:base}} };
+  const requests = [];
+  const oldFetch = globalThis.fetch;
+  const input = {messages:[{role:"user",content:"Say OK",timestamp:Date.now()}]};
+  const output = {id:"msg_test",type:"message",role:"assistant",status:"completed",content:[{type:"output_text",text:"OK",annotations:[]}]};
+  const event = (type, fields) => "data: " + JSON.stringify({type,...fields}) + "\n\n";
+  try {
+    const engine = await createEngine({provider,apiKey,fetchImpl:async()=>({ok:true,status:200,json:async()=>({data:[row]})})});
+    const model = engine.getModel(id);
+    assert.equal(model.api, "openai-responses");
+    globalThis.fetch = async (target, opts) => {
+      requests.push([String(target), opts]);
+      const response = {id:"resp_test",object:"response",model:id,status:"completed",output:[output],usage:{input_tokens:1,output_tokens:1}};
+      return new Response(event("response.created",{response:{...response,status:"in_progress",output:[]}}) +
+        event("response.output_item.added",{item:{...output,content:[]},output_index:0}) +
+        event("response.content_part.added",{item_id:output.id,output_index:0,content_index:0,part:{type:"output_text",text:"",annotations:[]}}) +
+        event("response.output_text.delta",{item_id:output.id,output_index:0,content_index:0,delta:"OK"}) +
+        event("response.output_item.done",{item:output,output_index:0}) +
+        event("response.completed",{response}), {headers:{"content-type":"text/event-stream"}});
+    };
+    const reply = await engine.modelRuntime.completeSimple(model, input);
+    assert.equal(reply.content.find((part)=>part.type==="text")?.text, "OK",reply.errorMessage);
+    assert.equal(requests.length,1);
+    assert.equal(requests[0][0],base+"/responses");
+    assert.equal(requests[0][1].redirect,"error");
+    assert.equal(requests[0][1].headers.get("authorization"),"Bearer "+apiKey);
+    const { verifyProviderCompletion } = await import("../src/engine/provider_verify.js");
+    const verified = await verifyProviderCompletion({provider,gatewayUrl:base,apiKey,loopback:false},id, async (url,opts) => {
+      assert.equal(url,base+"/responses");
+      assert.equal(opts.redirect,"error");
+      assert.equal(JSON.parse(opts.body).input,"Reply with OK.");
+      return {ok:true,json:async()=>({object:"response",status:"completed",output:[output]})};
+    }, {modelApi:model.api});
+    assert.equal(verified.ok,true);
+  } finally {globalThis.fetch=oldFetch;}
+});
+test("named local presets only accept loopback and never fall back to a fake Magpie model", async () => {
+  for (const provider of ["ollama","lmstudio"]) {
+    assert.throws(() => normalizeProviderSettings({provider,gatewayUrl:"https://local-test.invalid/v1"}), /does not match/);
+    const e = await createEngine({provider, fetchImpl:async()=>({ok:false,status:404})});
+    assert.equal(e.defaultModel,undefined);
+    assert.deepEqual(e.models,[]);
+  }
+  assert.equal(normalizeProviderSettings({provider:"qwen",gatewayUrl:"https://workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"}).provider,"qwen");
 });

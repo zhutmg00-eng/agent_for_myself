@@ -1,3 +1,4 @@
+import { PROVIDER_PRESETS, PROVIDER_GROUPS, providerKind, editableProviderUrl } from "../provider_presets.js";
 /* Settings — modern multi-tab modal (Milestone 2 Architecture). */
 
 import { api } from "../api.js";
@@ -409,13 +410,20 @@ function automationSection() {
 }
 
 
-const PROVIDER_PRESETS = {
-  openai: ["OpenAI", "https://api.openai.com/v1"],
-  deepseek: ["DeepSeek", "https://api.deepseek.com/v1"],
-  glm: ["智谱 GLM", "https://open.bigmodel.cn/api/paas/v4"],
-  gemini: ["Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai"],
-  custom: ["自定义 / 本地服务", ""],
-};
+function providerAddressHelp(provider) {
+  const kind = providerKind(provider);
+  if (kind === "local") return "先启动本机模型服务。仅限回环地址，可修改端口。";
+  if (kind === "custom") return "兼容 OpenAI 的 API 地址。远程服务用 HTTPS，本机回环支持 HTTP。";
+  if (provider === "opencode" || provider === "opencode-go") return "使用该方案的 OpenCode API 密钥。目录中仅列出支持当前接入方式的模型。";
+  return "使用该服务商的 API 密钥。预设地址不可编辑；其他区域或代理地址请选择自定义。";
+}
+
+function providerOptionsHTML(selected) {
+  return Object.entries(PROVIDER_GROUPS).map(([group, title]) =>
+    `<optgroup label="${title}">${Object.entries(PROVIDER_PRESETS).filter(([, [, , kind]]) => kind === group)
+      .map(([id, [label]]) => `<option value="${id}"${id === selected ? " selected" : ""}>${escapeHtml(label)}</option>`).join("")}</optgroup>`
+  ).join("");
+}
 
 function modelConnectionHTML(s, opts, current) {
   const provider = Object.hasOwn(PROVIDER_PRESETS, s.provider) ? s.provider : "custom";
@@ -424,12 +432,11 @@ function modelConnectionHTML(s, opts, current) {
     <form class="set-card provider-form" id="set-connection" autocomplete="off">
       <div class="set-row">
         <div class="set-copy"><label class="set-name" for="set-provider">服务商</label><div class="set-desc">一次使用一个服务。对话和作为上下文的资料会按请求发送给所选服务。</div></div>
-        <select class="select" id="set-provider">${Object.entries(PROVIDER_PRESETS).map(([id, [label]]) =>
-          `<option value="${id}"${id === provider ? " selected" : ""}>${escapeHtml(label)}</option>`).join("")}</select>
+        <select class="select" id="set-provider">${providerOptionsHTML(provider)}</select>
       </div>
       <div class="set-row">
-        <div class="set-copy"><label class="set-name" for="set-gateway">API 地址</label><div class="set-desc" id="gateway-help">官方地址固定。自定义请填 HTTPS 地址；本机回环地址支持 HTTP。</div></div>
-        <input class="input" id="set-gateway" type="url" aria-describedby="gateway-help" value="${escapeAttr(PROVIDER_PRESETS[provider][1] || s.gateway_url || "")}" ${provider !== "custom" ? "readonly" : "required"} spellcheck="false" autocomplete="off" placeholder="https://example.com/v1">
+        <div class="set-copy"><label class="set-name" for="set-gateway">API 地址</label><div class="set-desc" id="gateway-help">${providerAddressHelp(provider)}</div></div>
+        <input class="input" id="set-gateway" type="url" aria-describedby="gateway-help" value="${escapeAttr(s.gateway_url || PROVIDER_PRESETS[provider][1])}" ${editableProviderUrl(provider) ? "required" : "readonly"} spellcheck="false" autocomplete="off" placeholder="https://example.com/v1">
       </div>
       <div class="set-row">
         <div class="set-copy"><label class="set-name" for="set-api-key">API 密钥</label><div class="set-desc" id="key-storage"></div></div>
@@ -1571,8 +1578,9 @@ function bindContent(root, ctx) {
     if (connection) {
       const saved = state.settings || {};
       const initialProvider = Object.hasOwn(PROVIDER_PRESETS, saved.provider) ? saved.provider : "custom";
-      const savedAddress = PROVIDER_PRESETS[initialProvider][1] || saved.gateway_url || "";
-      let customDraft = initialProvider === "custom" ? savedAddress : "";
+      const savedAddress = saved.gateway_url || PROVIDER_PRESETS[initialProvider][1];
+      const addressDrafts = new Map([[initialProvider, savedAddress]]);
+      let priorProvider = initialProvider;
       let busy = false;
       let checkingModel = false;
       const normalizeAddress = (value) => value.trim().replace(/\/+$/, "");
@@ -1596,7 +1604,10 @@ function bindContent(root, ctx) {
           session: "密钥只在本次运行中可用，重启后需要重新输入。",
           environment: "当前密钥来自服务端环境变量。此处不能清除该环境变量。",
         }[persistence];
+        const kind = providerKind(providerEl.value);
+        const needsKey = kind === "direct" || kind === "gateway";
         storage.textContent = hasKey ? method || "已配置密钥。留空则保留现有密钥。" :
+          needsKey ? "发起模型请求需要本服务的 API 密钥；旧连接的密钥不会用于新服务。" :
           same ? "未配置密钥。无需认证的本地服务可留空。" : "旧连接的密钥不会用于新服务，请按需输入新密钥。";
         keyEl.disabled = busy || eraseEl.checked;
         keyEl.placeholder = hasKey ? "留空保留当前密钥" : "输入新密钥";
@@ -1610,11 +1621,14 @@ function bindContent(root, ctx) {
       };
       if (ctx.connectionNotice) setFeedback(ctx.connectionNotice.message, ctx.connectionNotice.error);
       providerEl.addEventListener("change", () => {
-        if (!addressEl.readOnly) customDraft = addressEl.value;
+        if (!addressEl.readOnly) addressDrafts.set(priorProvider, addressEl.value);
+        const next = providerEl.value;
+        priorProvider = next;
         addressEl.setCustomValidity("");
-        addressEl.readOnly = providerEl.value !== "custom";
+        addressEl.readOnly = !editableProviderUrl(next);
         addressEl.required = !addressEl.readOnly;
-        addressEl.value = PROVIDER_PRESETS[providerEl.value][1] || customDraft;
+        addressEl.value = addressDrafts.get(next) ?? PROVIDER_PRESETS[next][1];
+        $("#gateway-help", root).textContent = providerAddressHelp(next);
         keyEl.value = "";
         eraseEl.checked = false;
         setFeedback("");
@@ -1662,15 +1676,18 @@ function bindContent(root, ctx) {
         const provider = providerEl.value;
         const entered = keyEl.value.trim();
         const payload = { provider };
-        if (provider === "custom") {
+        if (editableProviderUrl(provider)) {
           try {
             const address = new URL(addressEl.value.trim());
-            const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(address.hostname);
+            const host = address.hostname;
+            const loopback = host === "localhost" || host === "[::1]" || /^127\.(?:\d+\.){2}\d+$/.test(host);
             if ((address.protocol !== "https:" && !(address.protocol === "http:" && loopback)) ||
-                address.username || address.password || address.search || address.hash) throw Error();
+                (providerKind(provider) === "local" && !loopback) || address.username || address.password || /[?#]/.test(addressEl.value)) throw Error();
             payload.gateway_url = address.href;
           } catch {
-            addressEl.setCustomValidity("请输入 HTTPS 或本机 HTTP 地址，地址中不要包含密钥、查询参数或片段。");
+            addressEl.setCustomValidity(providerKind(provider) === "local"
+              ? "本机预设仅接受 localhost、127.0.0.1 等回环地址；远程服务请选择自定义。"
+              : "请输入 HTTPS 或本机 HTTP 地址，地址中不要包含密钥、查询参数或片段。");
             addressEl.reportValidity();
             return;
           }
@@ -1689,7 +1706,9 @@ function bindContent(root, ctx) {
           ctx.setConnectionNotice({
             message: ok
               ? `连接已保存。目录返回 ${count} 个模型；尚未验证推理权限。`
-              : `连接已保存，但无法读取模型目录。${normalizeError({ message: listing?.gateway_error })}`,
+              : count > 0 && listing?.is_fallback
+                ? `连接已保存。目录未确认，显示 ${count} 个候选模型；可手动输入 ID 或测试推理。`
+                : `连接已保存，但无法读取模型目录。${normalizeError({ message: listing?.gateway_error })}可尝试手动输入模型 ID。`,
             error: !ok,
           });
           void Promise.allSettled([refreshHealth(), refreshBots(), refreshContext()]);

@@ -15,7 +15,8 @@
  * 重要：任何 Electron/Chromium 路径设置在 import 服务端之前完成，且 FUSION_DATA_ROOT
  * 必须在 import 之前写入 process.env（src/config.js 在模块加载时读取）。
  */
-const { app, BrowserWindow, Menu, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require('electron');
+const { resolveDesktopDataRoot } = require('./data-root.cjs');
 const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
@@ -134,7 +135,6 @@ function assertNotC(target, label) {
 let DATA_ROOT = '';
 let DIRS = null;
 let LOG_FILE = '';
-let startupError = null;
 
 function buildDirs(root) {
   const electronRoot = path.join(root, 'electron');
@@ -168,23 +168,11 @@ function buildDirs(root) {
 }
 
 function prepareDataRoots() {
-  const raw = String(process.env.FUSION_DATA_ROOT || '').trim();
-  DATA_ROOT = assertNotC(raw ? path.resolve(raw) : DEFAULT_DATA_ROOT, 'FUSION_DATA_ROOT');
+  DATA_ROOT = resolveDesktopDataRoot({ packaged: IS_PACKAGED, fallback: DEFAULT_DATA_ROOT, verify: assertNotC });
   DIRS = buildDirs(DATA_ROOT);
   for (const dir of Object.values(DIRS)) {
     assertNotC(dir, '数据目录');
     fs.mkdirSync(dir, { recursive: true });
-  }
-  LOG_FILE = path.join(DIRS.logs, 'desktop.log');
-}
-
-function fallbackDataRoots() {
-  DATA_ROOT = DEFAULT_DATA_ROOT;
-  DIRS = buildDirs(DATA_ROOT);
-  try {
-    fs.mkdirSync(DIRS.logs, { recursive: true });
-  } catch {
-    /* ignore */
   }
   LOG_FILE = path.join(DIRS.logs, 'desktop.log');
 }
@@ -273,8 +261,9 @@ function applyAppPaths() {
 try {
   prepareDataRoots();
 } catch (err) {
-  startupError = err;
-  fallbackDataRoots();
+  dialog.showErrorBox('AgentFusion 无法打开数据目录', `${err?.message || err}\n\n请确认安装时选择的非 C 盘数据目录仍可访问。可重新运行安装程序更改位置。`);
+  app.exit(1);
+  return;
 }
 applyAppPaths();
 
@@ -794,7 +783,7 @@ ipcMain.on('fusion:info', (event) => {
     version: APP_VERSION,
     dataRoot: DATA_ROOT,
     electronDir: DIRS ? DIRS.electronRoot : '',
-    cDriveIsolated: !startupError,
+    cDriveIsolated: true,
     logFile: LOG_FILE,
     port: APP_PORT,
     url: SERVER_URL,
@@ -873,10 +862,6 @@ if (!gotLock) {
         `electron=${process.versions.electron} node=${process.versions.node} data=${DATA_ROOT}`,
     );
     createWindow();
-    if (startupError) {
-      showError('数据目录配置错误', String(startupError.message || startupError), LOG_FILE);
-      return;
-    }
     try {
       setSplash('正在启动本地服务…');
       await bootServer();

@@ -5,7 +5,8 @@
  * Scanned locations (first hit wins for a duplicate name):
  *   1. `<DATA>/.fusion/skills`          — user/room skills (also seeded here)
  *   2. `<DATA>/agents/_shared/skills`   — pi agentDir skills
- *   3. `<repo>/.pi-agent/skills`        — packaged default skills
+ *   3. `<repo>/.pi-agent/skills`        — optional repo-local defaults
+ *   4. `src/skills/builtin`            — read-only shipped workflows
  *
  * A skill is a directory containing `SKILL.md` with YAML-ish frontmatter
  * (`name`, `description`, optional `license`/`allowed-tools`) and a Markdown body.
@@ -16,10 +17,19 @@ import { DIRS, ROOT, assertNotC, ensureDirs } from "./config.js";
 import { createLogger } from "./log.js";
 
 const log = createLogger("skills");
+const BUILTIN_SKILL_DIR = path.join(import.meta.dirname, "skills", "builtin");
+export const DEEP_RESEARCH_SKILL_ID = "deep-research";
+
+// Use the shipped workflow automatically, not a mutable user skill with the same name.
+// Manual skill discovery continues to respect the user's override precedence.
+export function builtinResearchPrompt() {
+  const skill = readSkillFile(path.join(BUILTIN_SKILL_DIR, DEEP_RESEARCH_SKILL_ID, "SKILL.md"), BUILTIN_SKILL_DIR);
+  return skill ? `# 侦察员的内置深度调研流程\n${skill.body.trim()}` : "";
+}
 
 /** Directories searched for skills, in priority order. */
 export function skillDirs() {
-  return [DIRS.skills, path.join(DIRS.sharedAgent, "skills"), path.join(ROOT, ".pi-agent", "skills")];
+  return [DIRS.skills, path.join(DIRS.sharedAgent, "skills"), path.join(ROOT, ".pi-agent", "skills"), BUILTIN_SKILL_DIR];
 }
 
 /** Directories that should exist even when empty. */

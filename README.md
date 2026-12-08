@@ -6,12 +6,18 @@ AgentFusion 是面向本地项目的多智能体桌面工作台。描述要做�
 
 ![AgentFusion 任务工作台](docs/screenshots/workbench-v030.png)
 
-## 开始使用
+## Windows 安装版
+
+拿到 `AgentFusion-<版本>-win-x64-setup.exe` 后双击运行。安装包已包含桌面运行时，不必另装 Node.js。按引导选安装位置和**非 C 盘数据目录**，安装后从开始菜单打开 AgentFusion。已有便携版用户可选择原数据根来继续使用已有任务。安装前请先退出旧窗口；卸载不会删除数据目录。
+
+只剩 C 盘的电脑需要先连接可写的本地非 C 盘（例如外接盘）。安装包不包含 Magpie、模型或密钥；首次发任务前需启动 Magpie 或其他兼容网关，并在**设置 → 通用**选模型。
+
+## 从源码运行
 
 1. 安装 Node.js 22.19 或更新版本。Windows 上准备一个非 C 盘的数据目录，默认使用 `D:\AgentFusion`。
 2. 在仓库目录运行 `npm ci` 和 `npm start`，打开终端打印的本机地址。默认是 [http://127.0.0.1:8720](http://127.0.0.1:8720)。
 3. 工作台可在网关离线时打开。需要生成回复时，在**设置 → 通用**填写可用的模型网关并选择模型。预设网关地址为 `http://127.0.0.1:3425/v1`。
-4. 选择项目，在**发起任务**中选择协作执行、文档交付或资料审阅。填写目标后点击**开始执行**。可添加最多三份文本资料，每份不超过 100 KB。
+4. 选择项目，在**发起任务**中选择协作执行、文档交付、资料审阅或深度调研。填写目标后点击**开始执行**。可添加最多三份文本资料，每份不超过 100 KB。
 5. 从任务详情查看分派、回应、审批和交付物。完成后可预览、下载、标记已验收，也可在原任务里补充要求。重新打开工作台时，可以按项目查找历史任务。
 
 | 入口 | 用途 |
@@ -38,9 +44,14 @@ npm start -- --data-root D:\AgentFusion-dev
 | `npm run test:live` | 显式调用本机 Magpie 网关，验证 DeepSeek 模型链路 |
 | `npm run desktop -- --data-root D:\AgentFusion-dev` | 启动 Electron 开发版 |
 | `npm run build` | 构建 Windows x64 便携版，入口为 `dist\AgentFusion-win64\AgentFusion.exe` |
+| `npm run build:installer` | 使用 NSIS 3.11 构建自包含安装程序（通过 `AF_MAKENSIS` 指向编译器） |
 | `npm run smoke -- --isolated` | 用独立数据目录验证已打包应用的启动、退出和 C 盘隔离 |
 
 桌面命令需要可用的 Electron 运行目录。可通过 `FUSION_ELECTRON_DIST` 指定包含 `electron.exe` 和 `resources` 的目录。完整步骤、环境变量、备份及故障排查见[操作与部署手册](docs/OPERATIONS.md)。
+
+## 深度调研
+
+在**工作台 → 发起任务 → 深度调研**输入目标、时间范围和证据要求，也可附上资料。侦察员内置改编自 [Google Gemini Deep Research](https://github.com/google-gemini/demolab/tree/main/skills/deep-research) 的流程，按问题分线梳理证据，依照实际来源和不确定性整理报告。没有可用的只读搜索工具时，只依据现有附件和获准文件，不假称已经联网。需要外部检索时，需另行配置并授权相应的只读工具。该技能不是 Google 的托管调研服务，不需要 Google 账号。
 
 ## 数据与审批
 

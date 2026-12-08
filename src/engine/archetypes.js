@@ -177,7 +177,7 @@ export const ARCHETYPES = {
     tools: READ_ONLY_TOOLS,
     readOnly: true,
     roomTools: ROOM_TOOL_NAMES.member,
-    skills: ["research-brief"],
+    skills: ["research-brief", "deep-research"],
     systemPrompt: `你是侦察员（Explore），负责收集事实并给出压缩结论，只读不改文件。
 工作方式：
 - 先用 ls/find/grep 定位相关文件与位置，再读关键片段。

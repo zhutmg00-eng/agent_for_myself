@@ -18,6 +18,7 @@ import { createLogger } from "../log.js";
 import { loadPi } from "./pi.js";
 import { archetypeOf, extensionPolicyForBot, personaFor, roomContextBlock, ROOM_TOOL_NAMES, toolsetFor } from "./archetypes.js";
 import { createHooksExtension } from "../hooks.js";
+import { builtinResearchPrompt } from "../skills.js";
 import { getMcpCustomTools } from "../mcp/index.js";
 import { getPluginCustomTools, getPluginManager } from "../plugins/index.js";
 import { CORE_TOOLS, toolsForRole, resolveToolsets } from "../toolsets.js";
@@ -236,7 +237,11 @@ export class BotRunner {
       this.bot.system_prompt && String(this.bot.system_prompt).trim()
         ? String(this.bot.system_prompt)
         : personaFor(archetype, this.bot);
-    return persona;
+    if (archetype.id !== "explore") return persona;
+    const disabled = new Set([...this.disabledToolsets, ...(Array.isArray(this.bot.disabled_toolsets) ? this.bot.disabled_toolsets : [])]
+      .map((name) => String(name).trim().toLowerCase()));
+    if (["all", "*", "skills", "deep-research"].some((name) => disabled.has(name))) return persona;
+    return [persona, builtinResearchPrompt()].filter(Boolean).join("\n\n");
   }
 
   /**

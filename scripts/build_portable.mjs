@@ -275,6 +275,7 @@ function preflight() {
     ['src/config.js', path.join(ROOT, 'src', 'config.js')],
     ['desktop/main.cjs', path.join(ROOT, 'desktop', 'main.cjs')],
     ['desktop/preload.cjs', path.join(ROOT, 'desktop', 'preload.cjs')],
+    ['desktop/data-root.cjs', path.join(ROOT, 'desktop', 'data-root.cjs')],
     ['desktop/splash.html', path.join(ROOT, 'desktop', 'splash.html')],
     ['web/index.html', path.join(ROOT, 'web', 'index.html')],
   ];
@@ -372,11 +373,13 @@ async function main() {
     log('写入 resources/app/package.json（main=desktop/main.cjs）');
   }
 
+  copyFile(path.join(ROOT, "LICENSE"), path.join(APP_DIR, "LICENSE"));
+
   // 3.2 desktop/
   const desktopDir = path.join(ROOT, 'desktop');
   const appDesktop = path.join(APP_DIR, 'desktop');
   if (!DRY_RUN) fs.mkdirSync(appDesktop, { recursive: true });
-  for (const name of ['main.cjs', 'preload.cjs', 'splash.html']) {
+  for (const name of ['main.cjs', 'data-root.cjs', 'preload.cjs', 'splash.html']) {
     const src = path.join(desktopDir, name);
     if (fs.existsSync(src)) copyFile(src, path.join(appDesktop, name));
   }

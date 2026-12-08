@@ -12,11 +12,13 @@ const MODES = {
   collaborate: { label: "协作执行", icon: ICONS.layers, lead: "coder" },
   document: { label: "文档交付", icon: ICONS.file, lead: "writer" },
   review: { label: "资料审阅", icon: ICONS.shieldCheck, lead: "coder" },
+  research: { label: "深度调研", icon: ICONS.compass, lead: "explore" },
 };
 const STARTERS = [
   ["document", "撰写项目说明", "根据当前项目现有材料撰写一份项目说明，包含用途、上手步骤和需要确认的事项。保存为 project-brief.md。"],
   ["review", "梳理交接材料", "检查当前项目中的 README 和交接材料，列出信息缺口、前后矛盾和需要确认的事项。给出具体文件依据。"],
   ["collaborate", "规划下一步", "梳理当前项目已有功能和未完成事项，给出按优先级排列的落地计划，并为每项定义验收标准。"],
+  ["research", "开展有来源的调研", "围绕下面的主题分线调查，直接核对关键来源。把结论、可点击引用和未解决问题写成 Markdown 报告。主题与时间范围："],
 ];
 const LABELS = {
   queued: "排队中", running: "执行中", waiting: "待审批", ready: "待验收", accepted: "已验收",
@@ -90,6 +92,7 @@ export class WorkspaceView {
             </div>
           </form>
           <p class="task-connect" id="task-connect" hidden><span>模型网关暂不可用。</span><button class="task-link" type="button" data-action="settings">配置模型</button></p>
+          <p class="task-connect" id="task-research-note" hidden>侦察员将使用内置调研流程。联网取决于已配置并获准的搜索或页面读取工具；也可以添加资料进行离线调研。</p>
           <div class="task-team" id="task-team"></div>
           <section class="task-examples" aria-labelledby="task-examples-title">
             <h2 id="task-examples-title">常用起点</h2>
@@ -276,7 +279,10 @@ export class WorkspaceView {
       this.inputMarkup = inputMarkup;
     }
     const lead = MODES[draft.preset].lead;
-    const team = [...new Set(["boss", lead, "librarian", "reviewer"])];
+    const isResearch = draft.preset === "research";
+    this.root.querySelector("#task-research-note").hidden = !isResearch;
+    const team = isResearch ? ["boss", "explore", "planner", "reviewer", "librarian"]
+      : [...new Set(["boss", lead, "librarian", "reviewer"])];
     const teamMarkup = `<span>执行团队</span><div>${team.map((id) => `<span title="${escapeAttr(profileFor(id, state.botsById[id]).name)}">${avatar(id, 22)}${escapeHtml(profileFor(id, state.botsById[id]).name)}</span>`).join("")}</div>`;
     if (teamMarkup !== this.teamMarkup) {
       this.root.querySelector("#task-team").innerHTML = teamMarkup;

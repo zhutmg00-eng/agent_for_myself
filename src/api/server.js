@@ -2335,6 +2335,11 @@ const WORKBENCH_PRESETS = new Map([
     topic: "按顺序分派：writer 撰写，librarian 用 room_file_save 保存为 Markdown 并返回 file_id，reviewer 按 file_id 读回复核。对话资料与交付物只用群文件工具，不为它们扫描项目目录。尊重用户要求的文件名。",
     disabled: ["exec", "file_write"],
   }],
+  ["research", {
+    members: ["boss", "explore", "planner", "reviewer", "librarian"],
+    topic: "使用内置 deep-research 完成资料调研。由群主分派：explore 对主题分线取证；复杂课题可让 planner 独立界定范围和来源口径；reviewer 核对关键结论或抽查引用；librarian 将核过的 Markdown 报告保存在群文件并回报 file_id。简单问题省掉不必要的分派。输入附件按 file_id 读；只使用已授权的只读材料和公开来源，不得为了联网授予权限、跑命令或用登录网站。无法读取网页时如实标明仅基于附件/项目或哪些事实待验证。结论先行，附来源、时间范围、未解决问题。",
+    disabled: ["exec", "file_write"],
+  }],
   ["review", {
     members: ["boss", "coder", "reviewer", "librarian"],
     topic: "检查用户指定的项目材料或变更。保留源文件，指出具体发现与依据，再用群文件交付审阅报告。",

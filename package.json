@@ -1,6 +1,6 @@
 {
   "name": "agent-fusion",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "type": "module",
   "description": "AgentFusion — local operations workbench for multi-agent collaboration",
@@ -14,7 +14,9 @@
     "desktop": "node scripts/start_dev.mjs",
     "test": "node --test \"tests/**/*.test.mjs\"",
     "test:live": "node --test --test-concurrency=1 tests/live_magpie_deepseek.mjs tests/live_magpie_flash_workbench.mjs",
+    "test:live:research": "node --test tests/live_magpie_deep_research.mjs",
     "build": "node scripts/build_portable.mjs",
+    "build:installer": "node scripts/build_installer.mjs",
     "smoke": "node scripts/smoke_desktop.mjs",
     "audit:cdrive": "node scripts/audit_cdrive.mjs"
   },

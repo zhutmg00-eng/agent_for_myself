@@ -424,6 +424,13 @@ async function main() {
   const readme = path.join(pi.dir, 'README.md');
   if (fs.existsSync(readme)) copyFile(readme, path.join(piDest, 'README.md'));
 
+  // Browser Use must work in the installer without global npm or Node.
+  for (const name of ["@playwright/cli", "playwright", "playwright-core"]) {
+    const source = path.join(ROOT, "node_modules", name);
+    if (!fs.existsSync(path.join(source, "package.json"))) throw new Error("Missing " + name + ". Run npm ci first.");
+    copyTree(source, path.join(APP_DIR, "node_modules", name));
+  }
+
   // 3.6 构建信息 + 启动说明
   if (!DRY_RUN) {
     const buildInfo = {

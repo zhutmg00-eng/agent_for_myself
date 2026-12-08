@@ -11,10 +11,26 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { createRequire } from "node:module";
 import { DATA_ROOT, DIRS, assertNotC, buildIsolatedChildEnv } from "../config.js";
 import { createLogger } from "../log.js";
 
 const execFileAsync = promisify(execFile);
+const require = createRequire(import.meta.url);
+
+function localPlaywrightEntry() {
+  try { return require.resolve("@playwright/cli/playwright-cli.js"); }
+  catch { return null; }
+}
+
+function installedWindowsBrowser() {
+  if (process.platform !== "win32") return null;
+  const roots = [process.env["ProgramFiles(x86)"], process.env.ProgramFiles].filter(Boolean);
+  for (const [channel, vendor, app] of [["msedge", "Microsoft", "Edge"], ["chrome", "Google", "Chrome"]]) {
+    if (roots.some(root => fs.existsSync(path.join(root, vendor, app, "Application", channel + ".exe")))) return channel;
+  }
+  return null;
+}
 const log = createLogger("automation.browser");
 
 export const BROWSER_TOOL_NAMES = Object.freeze([
@@ -131,6 +147,8 @@ export class BrowserManager {
   constructor(opts = {}) {
     this.binary = opts.binary || process.env.FUSION_PLAYWRIGHT_CLI || "playwright-cli";
     this.execImpl = typeof opts.execImpl === "function" ? opts.execImpl : defaultExec;
+    this.entry = !opts.binary && !process.env.FUSION_PLAYWRIGHT_CLI ? localPlaywrightEntry() : null;
+    this.channel = this.entry ? installedWindowsBrowser() : null;
     this.artifactsRoot = opts.artifactsRoot ? assertNotC(opts.artifactsRoot, "browser artifactsRoot") : null;
     this.emergencyStopped = false;
     this.sessions = new Map(); // sessionName -> { url, updatedAt, botId, roomId }
@@ -146,10 +164,21 @@ export class BrowserManager {
     return artifactsDir();
   }
 
+  _invoke(args, options) {
+    if (!this.entry) return this.execImpl(this.binary, args, options);
+    const env = { ...options.env };
+    const argv = [this.entry, ...args];
+    if (process.versions.electron) {
+      env.ELECTRON_RUN_AS_NODE = "1";
+      argv.unshift(require.resolve("./playwright-electron.cjs"));
+    }
+    return this.execImpl(process.execPath, argv, { ...options, env });
+  }
+
   async detect(force = false) {
     if (this._detected && !force) return { ...this._detected, activeSessions: this.sessions.size, emergencyStopped: this.emergencyStopped };
     try {
-      const { stdout } = await this.execImpl(this.binary, ["--version"], buildBrowserExecOpts({ timeout: 5000 }));
+      const { stdout } = await this._invoke(["--version"], buildBrowserExecOpts({ timeout: 5000 }));
       this._detected = {
         available: true,
         driver: "playwright-cli",
@@ -181,7 +210,7 @@ export class BrowserManager {
     const fullArgs = [`-s=${sessionName}`, ...args];
     const execOpts = buildBrowserExecOpts(opts, sessionName);
     try {
-      const { stdout, stderr } = await this.execImpl(this.binary, fullArgs, execOpts);
+      const { stdout, stderr } = await this._invoke(fullArgs, execOpts);
       return { stdout: String(stdout || ""), stderr: String(stderr || "") };
     } catch (err) {
       const detail = err?.stderr || err?.stdout || err?.message || String(err);
@@ -191,7 +220,7 @@ export class BrowserManager {
 
   async open(sessionName, rawUrl, meta = {}) {
     const url = validateBrowserUrl(rawUrl);
-    const { stdout } = await this.runCli(sessionName, ["open", url]);
+    const { stdout } = await this.runCli(sessionName, ["open", url, ...(this.channel ? ["--browser=" + this.channel] : [])]);
     this.sessions.set(sessionName, { url, updatedAt: new Date().toISOString(), ...meta });
     return { url, output: clipText(stdout) };
   }
@@ -266,7 +295,7 @@ export class BrowserManager {
 
   async close(sessionName) {
     try {
-      await this.execImpl(this.binary, [`-s=${sessionName}`, "close"], buildBrowserExecOpts({ timeout: 10_000 }, sessionName));
+      await this._invoke([`-s=${sessionName}`, "close"], buildBrowserExecOpts({ timeout: 10_000 }, sessionName));
     } catch {
       /* ignore if already closed */
     }

@@ -634,6 +634,7 @@ export class BotRunner {
     return (pi) => {
       pi.on("tool_result", async (event) => {
         if (!TOOL_OUTPUT_CLAMP.enabled) return undefined;
+        if (event.toolName === "room_file_read" && event.details?.paged === true) return undefined;
         if (!Array.isArray(event?.content)) return undefined;
 
         let hasClamped = false;

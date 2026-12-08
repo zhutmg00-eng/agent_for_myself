@@ -13,6 +13,7 @@ import path from "node:path";
 import { Store } from "../src/store.js";
 import { EventBus } from "../src/events.js";
 import { FileSpace } from "../src/rooms/files.js";
+import { createRoomTools } from "../src/rooms/tools.js";
 
 const ROOM_ID = "file123";
 const ROOT = path.join(TEST_DATA_ROOT, "rooms", ROOM_ID, "files");
@@ -29,6 +30,52 @@ function makeContext(name = "files") {
   const space = new FileSpace({ roomId: ROOM_ID, root: ROOT, store, events });
   return { store, events, seen, space };
 }
+
+
+test("room file tool can recover middle evidence by exact match and return explicit next pages", async () => {
+  const { space } = makeContext("files-paged-reader");
+  const lines = Array.from({length:155},(_,i)=>"archive "+i+" "+"背景".repeat(65));
+  lines[77]="077 CURRENT/IMMUTABLE 凭证编号 ABC-987";
+  const record=await space.save({name:"middle-evidence-qa.md",content:lines.join("\r\n")});
+  const read=createRoomTools({room:{room_id:ROOM_ID},botId:"reviewer",fileSpace:space}).find(t=>t.name==="room_file_read");
+  const first=await read.execute("r1",{file_id:record.file_id});
+  assert.equal(first.details.paged,true);
+  assert.ok(first.content[0].text.length<7000);
+  assert.ok(first.details.next.start_line<78);
+  assert.match(first.content[0].text,/继续使用 room_file_read/);
+  const middle=await read.execute("r2",{file_id:record.file_id,start_line:78,line_count:1});
+  assert.match(middle.content[0].text,/ABC-987/);
+  assert.deepEqual(middle.details.next,{start_line:79,start_column:1});
+  const search=await read.execute("r3",{file_id:record.file_id,contains:"CURRENT/IMMUTABLE"});
+  assert.match(search.content[0].text,/\[78\].*ABC-987/);
+  assert.equal(search.details.next,null);
+  assert.equal(search.details.truncated,false);
+  const none=await read.execute("r4",{file_id:record.file_id,contains:"DOES-NOT-EXIST"});
+  assert.equal(none.details.matched,0);
+  assert.equal(none.details.truncated,false);
+  assert.equal(space.read({fileId:record.file_id}).truncated,false);
+  await assert.rejects(()=>read.execute("r5",{file_id:record.file_id,start_line:0}),/start_line/);
+});
+
+test("long Unicode lines continue without lost code points and keyword match keeps the hit", async () => {
+  const { space } = makeContext("files-paged-unicode");
+  const source="🌿".repeat(4000)+"TOKEN-ONLY-HERE"+"秋".repeat(4000);
+  const record=await space.save({name:"unicode-paged-qa.txt",content:source});
+  const extracted=space.readPage({fileId:record.file_id,contains:"TOKEN-ONLY-HERE"});
+  assert.match(extracted.content,/TOKEN-ONLY-HERE/);
+  assert.equal(extracted.partial_line,true);
+  let next={start_line:1,start_column:1}, joined="";
+  let pages=0;
+  while(next){
+    assert.ok(++pages < 12,"always advances");
+    const page=space.readPage({fileId:record.file_id,startLine:next.start_line,startColumn:next.start_column});
+    assert.ok(page.content.length <= 6000);
+    joined+=page.content;
+    next=page.next;
+  }
+  assert.ok(pages>1);
+  assert.equal(joined,source);
+});
 
 function topicsOf(seen, suffix) {
   return seen.filter((e) => e.topic.endsWith(`.${suffix}`));

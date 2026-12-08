@@ -15,6 +15,8 @@ import { createLogger } from "../log.js";
 
 const log = createLogger("files");
 const MAX_READ_BYTES = 200_000;
+const MAX_PAGED_READ_BYTES = 2_000_000;
+const PAGE_CHARS = 6000;
 
 function toPosix(p) {
   return String(p).replaceAll("\\", "/");
@@ -151,6 +153,71 @@ export class FileSpace {
       bytes: stat.size,
       truncated,
       content: truncated ? `${content}\n\n…（已截断，完整文件 ${stat.size} 字节）` : content,
+    };
+  }
+
+  /**
+   * Bounded agent-facing read, independent of the full preview/download.
+   * Coordinates are 1-based; columns count Unicode code points.
+   * Never return an incomplete page without an explicit continuation.
+   */
+  readPage({ fileId, startLine = 1, lineCount = 60, startColumn = 1, contains = "" } = {}) {
+    const rec = this.store.getRoomFile(this.roomId, fileId);
+    if (!rec) throw new Error("file_id not found: " + fileId);
+    const { abs } = this.absPath(rec.path);
+    const stat = fs.statSync(abs);
+    if (!stat.isFile()) throw new Error("不是普通文件：" + rec.path);
+    if (stat.size > MAX_PAGED_READ_BYTES) throw new Error("文件超过 2 MB，请先分割后再通过群文件读取。");
+    const positiveInt = (value, name, max = Number.MAX_SAFE_INTEGER) => {
+      if (!Number.isSafeInteger(value) || value < 1 || value > max)
+        throw new Error(name + " 必须是 1 到 " + max + " 的整数。");
+    };
+    positiveInt(startLine, "start_line");
+    positiveInt(startColumn, "start_column");
+    positiveInt(lineCount, "line_count", 100);
+    if (typeof contains !== "string" || contains.length > 160 || /[\r\n]/.test(contains))
+      throw new Error("contains 必须是至多 160 字符的单行文本。");
+    if (contains && startColumn !== 1) throw new Error("按 contains 查找时不指定 start_column。");
+
+    const lines = fs.readFileSync(abs, "utf8").split(/\r\n|\n|\r/);
+    const rows = [];
+    let used = 0;
+    let next = null;
+    for (let index = startLine - 1; index < lines.length; index++) {
+      const line = lines[index];
+      if (contains && !line.includes(contains)) continue;
+      const number = index + 1;
+      const first = number === startLine ? startColumn - 1 : 0;
+      if (rows.length >= lineCount || used >= PAGE_CHARS) {
+        next = { start_line: number, start_column: first + 1, ...(contains ? { contains } : {}) };
+        break;
+      }
+      const original = Array.from(line);
+      if (first > original.length) throw new Error("start_column 超过第 " + number + " 行长度。");
+      const prefix = contains ? "[" + number + "] " : "";
+      const budget = PAGE_CHARS - used - prefix.length - 1;
+      if (budget < 2 || (contains && budget < 2 * (contains.length + 110))) {
+        next = { start_line: number, start_column: first + 1, ...(contains ? { contains } : {}) };
+        break;
+      }
+      const contentsFit = line.length <= budget;
+      const from = contains && !contentsFit
+        ? Math.max(0, Array.from(line.slice(0, line.indexOf(contains))).length - 100) : first;
+      const take = contentsFit ? original.length - from : Math.floor(budget / 2);
+      const part = original.slice(from, from + take).join("");
+      const partial = contains ? from > 0 || from + take < original.length : from + take < original.length;
+      rows.push({ line: number, rendered: prefix + part, partial });
+      used += prefix.length + part.length + 1;
+      if (!contains && partial) {
+        next = { start_line: number, start_column: from + take + 1 };
+        break;
+      }
+    }
+    return {
+      file_id: rec.file_id, path: rec.path, bytes: stat.size, total_lines: lines.length,
+      start_line: rows[0]?.line ?? startLine, end_line: rows.at(-1)?.line ?? null,
+      matched: rows.length, partial_line: rows.some(row => row.partial), next,
+      content: rows.map(row => row.rendered).join("\n"),
     };
   }
 

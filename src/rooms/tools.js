@@ -239,15 +239,26 @@ function fileTools({ room, botId, fileSpace, permissions, archetype }) {
     {
       name: "room_file_read",
       label: "按 file_id 读群文件",
-      description: "用稳定的 file_id 读取群文件内容。不要用路径取文件——文件可能被移走，file_id 永远有效。",
-      parameters: obj({ file_id: str("文件的 file_id") }, ["file_id"]),
+      description: "按 file_id 分段读群文件，不丢掉文件中间。已知行号可用 start_line；查标识或关键词用 contains 原样匹配。若结果有 next，按给定参数继续。不要使用文件路径。",
+      parameters: obj({
+        file_id: str("文件的 file_id"),
+        start_line: { type: "integer", minimum: 1, description: "从第几行开始（默认 1）" },
+        line_count: { type: "integer", minimum: 1, maximum: 100, description: "本页最多返回多少行（默认 60）" },
+        start_column: { type: "integer", minimum: 1, description: "仅在超长单行的 next 指定时使用，默认 1" },
+        contains: str("可选，返回包含该原始文字的行，例如 CURRENT；非正则，区分大小写"),
+      }, ["file_id"]),
       execute: async (_id, params) => {
         try {
-          const file = fileSpace.read({ fileId: String(params.file_id) });
-          return ok(
-            `文件 ${file.path}（file_id=${file.file_id}）内容：\n\n${file.content}`,
-            { file_id: file.file_id, path: file.path, bytes: file.bytes, truncated: file.truncated },
-          );
+          const page = fileSpace.readPage({
+            fileId: String(params.file_id), startLine: params.start_line, lineCount: params.line_count,
+            startColumn: params.start_column, contains: params.contains,
+          });
+          const intro = "文件 " + page.path + "（file_id=" + page.file_id + "，共 " + page.total_lines + " 行）";
+          const range = page.matched ? "第 " + page.start_line + "–" + page.end_line + " 行" : "此范围无匹配";
+          const continued = page.next ? "\n\n未读完；继续使用 room_file_read(" + JSON.stringify({file_id:page.file_id,...page.next}) + ")。" : "";
+          const partial = params.contains && page.partial_line ? "\n部分匹配行过长，只显示命中附近；要读完整行请去掉 contains 并用该行 start_line。" : "";
+          const { content, ...details } = page;
+          return ok(intro + "；" + range + "。\n\n" + content + continued + partial, { ...details, paged: true, truncated: Boolean(page.next || page.partial_line) });
         } catch (err) {
           fail(err?.message || String(err));
         }

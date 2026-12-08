@@ -1,5 +1,9 @@
 # 界面证据（AgentFusion）
 
+[`workspace-v020.jpg`](workspace-v020.jpg) 展示 0.2.0 工作台的实际运行画面。三个演示群聊来自隔离的试用项目。
+
+## 历史截图
+
 | 文件 | 内容 |
 |---|---|
 | `01_packaged_window.png` | 打包产物 `AgentFusion.exe` 真机窗口（1320×860，冒烟脚本自动截图） |

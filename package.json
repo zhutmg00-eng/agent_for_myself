@@ -1,18 +1,19 @@
 {
   "name": "agent-fusion",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "AgentFusion — pi-kernel multi-agent group-chat workbench (our vision on a mature harness)",
+  "description": "AgentFusion — local operations workbench for multi-agent collaboration",
   "main": "desktop/main.cjs",
   "engines": {
     "node": ">=22.19.0"
   },
   "scripts": {
-    "start": "node src/main.js --port 3000 --host 0.0.0.0",
-    "dev": "node src/main.js --port 3000 --host 0.0.0.0",
+    "start": "node src/main.js",
+    "dev": "node src/main.js",
     "desktop": "node scripts/start_dev.mjs",
     "test": "node --test \"tests/**/*.test.mjs\"",
+    "test:live": "node --test tests/live_magpie_deepseek.mjs",
     "build": "node scripts/build_portable.mjs",
     "smoke": "node scripts/smoke_desktop.mjs",
     "audit:cdrive": "node scripts/audit_cdrive.mjs"

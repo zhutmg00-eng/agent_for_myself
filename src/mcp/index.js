@@ -60,7 +60,6 @@ export function getMcpStatusSnapshot(manager = null) {
 function sendJson(res, status, data) {
   if (res.writableEnded || res.headersSent) return;
   const body = Buffer.from(JSON.stringify(data), "utf8");
-  res.setHeader("Access-Control-Allow-Origin", "*");
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": body.length,

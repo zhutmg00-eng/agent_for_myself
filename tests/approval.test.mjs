@@ -24,8 +24,7 @@ function makeApproval(name, opts = {}) {
   const clock = { t: Date.parse("2026-11-06T00:00:00.000Z") };
   onCleanup(() => store.close());
   const appr = createApproval({ store, now: () => clock.t, ...opts, });
-  // 默认模式在产品里是 yolo（见 src/approval.js 的 DEFAULT_MODE 说明）。单元测试大多在
-  // 验证「监督模式」的行为，所以这里默认把模式切成 smart；要测默认值的用例传 keepDefaultMode。
+  // Keep the mode implicit only when testing a workspace with no saved policy.
   if (!opts.keepDefaultMode) appr.setMode(opts.mode || "smart");
   return { appr, store, clock, dbPath };
 }
@@ -56,10 +55,10 @@ test("approval: 契约常量与地板结构", () => {
 
 /* -------------------------------------------------------------------- 模式 */
 
-test("approval: 模式默认 yolo、可按房间覆盖、非法值报错", () => {
+test("approval: 模式默认 smart、可按房间覆盖、非法值报错", () => {
   const { appr } = makeApproval("modes", { keepDefaultMode: true });
 
-  assert.equal(appr.getMode(), "yolo", "默认 yolo：地板仍生效，但不逐条问人（监督模式需显式开启）");
+  assert.equal(appr.getMode(), "smart");
   assert.deepEqual(appr.setMode("ask"), { ok: true, mode: "ask" });
   assert.equal(appr.getMode(), "ask");
   assert.equal(appr.getMode(ROOM), "ask", "房间未覆盖时继承全局");

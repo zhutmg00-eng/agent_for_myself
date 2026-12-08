@@ -1,7 +1,14 @@
-# 文档索引（docs/INDEX）
+# AgentFusion 文档
 
-> 先读 [`../HANDOVER.md`](../HANDOVER.md)（交接总览）；想直接跑起来看 [`../README.md`](../README.md) 与 [`../交付说明.md`](../交付说明.md)。
-> 本页按「读它的目的」组织，不按写作时间。
+当前版本的启动和部署见[操作手册](OPERATIONS.md)，本机接口见 [API 指南](API.md)，访问边界见[安全说明](../SECURITY.md)。以下规格、交接和验收文件记录各阶段的设计背景。
+
+## 当前架构
+
+- `desktop/` 使用 Electron 加载回环服务上的静态界面，同一套前端也可以直接由浏览器打开。
+- `web/` 使用 JavaScript 模块、HTTP 和 SSE 渲染工作台、群聊、Chief、私聊、文件与设置。
+- `src/api/` 串接项目、审批、工具集和模型目录。状态进入 `src/store.js` 管理的 SQLite，事件经 `src/events.js` 广播。
+- `src/rooms/` 编排群聊回合与小群，`src/engine/` 连接 pi 和网关，`src/dm/` 管理私聊。
+- `scripts/` 提供桌面启动、Windows 打包、冒烟和路径审计。源码的本地验证和 GitHub Actions 统一用 `npm test`。
 
 ## 1. 项目规格与契约（先读）
 
@@ -39,6 +46,7 @@
 
 | 记录 | 内容 |
 |---|---|
+| [`verification/WORKBENCH_020.md`](verification/WORKBENCH_020.md) | 0.2.0 工作台、访问边界、真实模型和 Windows 便携版 |
 | [`verification/HERMES_ROUND2.md`](verification/HERMES_ROUND2.md) | 审批/工具集/技能/记忆落地验收 |
 | [`verification/HERMES_ROUND3.md`](verification/HERMES_ROUND3.md) | 上下文水位/证据阶梯/压缩策略验收 |
 | [`verification/HERMES_ROUND4.md`](verification/HERMES_ROUND4.md) | 小群回收/fanout 契约/证据工具/徽标 |
@@ -50,13 +58,12 @@
 
 | 文档 | 内容 |
 |---|---|
-| [`../交付说明.md`](../交付说明.md) | 打开软件、建群、分派、群文件、小群、设置项（最终用户视角） |
-| [`../README.md`](../README.md) | 工程视角的快速开始与构想对照 |
+| [`OPERATIONS.md`](OPERATIONS.md) | 软件使用、部署、备份和故障排查 |
+| [`../README.md`](../README.md) | 功能概览和快速开始 |
 
 ## 5. 建议阅读顺序（新同事）
 
-1. `HANDOVER.md`（尤其 §5.2 一条消息的生命周期）
-2. `README.md` + `交付说明.md`
-3. `FUSION_SPEC.md` → `CONTRACT_ROOM.md` / `CONTRACT_API.md`
-4. 按工作方向挑 `docs/hermes/` 里的对应机制
-5. `docs/verification/HERMES_FINAL.md` 了解当前基线，再看 `BORROWED.md` 的取舍
+1. [README](../README.md) 和[操作手册](OPERATIONS.md)。
+2. [本机 API 指南](API.md)、[房间契约](CONTRACT_ROOM.md)与相关源代码。
+3. [历史交接](archive/HANDOVER.md)、[原始规格](FUSION_SPEC.md)和 [Hermes 机制说明](hermes/README.md)。
+4. [历史验证记录](verification/HERMES_FINAL.md)和[借鉴机制](BORROWED.md)。

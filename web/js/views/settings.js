@@ -671,8 +671,8 @@ function perfTab() {
 
 function approvalsTab() {
   const a = state.approvals || {};
-  const mode = APPROVAL_MODES.some((m) => m.id === a.mode) ? a.mode : "yolo";
-  const modeDesc = APPROVAL_MODES.find((m) => m.id === mode)?.desc || "";
+  const mode = a.mode;
+  const modeDesc = APPROVAL_MODES.find((m) => m.id === mode)?.desc || "等待读取审批模式";
   const pending = Array.isArray(a.approvals) ? a.approvals : [];
   const audit = Array.isArray(a.audit) ? a.audit : [];
   const stats = a.stats || {};

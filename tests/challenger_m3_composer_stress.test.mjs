@@ -760,43 +760,35 @@ describe("Challenger M3 Composer & Tool Invocations Stress Suite", () => {
       assert.equal(view.el.send.innerHTML.includes("<rect"), false);
     });
 
-    it("4.4: Click-to-stop event handling: clicking during active round halts round, clears sending/typing/tools, and updates button", () => {
-      // Setup active generation state
+    it("4.4: Stop sends the current round ID and retains activity until completion", async (t) => {
       state.activity[testRoomId].round = true;
-      state.activity[testRoomId].sending = true;
+      state.activity[testRoomId].roundId = "round-current";
       state.activity[testRoomId].typing.add("coder");
       state.activity[testRoomId].tools.set("bash_1", { name: "bash", status: "running" });
+      const abort = t.mock.method(api, "abortRoom", async () => ({ aborted: true }));
 
       view.syncSendButtonState();
-      assert.equal(view.el.send.classList.contains("is-stop"), true);
-
-      // Trigger click on stop button
       view.el.send.click();
-
-      // Verify all generation state fields are cleanly cleared
-      assert.equal(state.activity[testRoomId].round, false, "round flag must be false");
-      assert.equal(state.activity[testRoomId].sending, false, "sending flag must be false");
-      assert.equal(state.activity[testRoomId].typing.size, 0, "typing set must be cleared");
-      assert.equal(state.activity[testRoomId].tools.size, 0, "tools map must be cleared");
-
-      // Verify button reverted
-      assert.equal(view.el.send.classList.contains("is-stop"), false);
-      assert.equal(view.el.send.title, "发送");
+      assert.equal(view.el.send.disabled, true);
+      await abort.mock.calls[0].result;
+      assert.deepEqual(abort.mock.calls[0].arguments, [testRoomId, "round-current"]);
+      assert.equal(state.activity[testRoomId].round, true);
+      assert.equal(state.activity[testRoomId].typing.size, 1);
+      assert.equal(state.activity[testRoomId].tools.size, 1);
     });
 
-    it("4.5: Multi-click resilience: clicking stop button 10 times consecutively causes zero errors and maintains stable stopped state", () => {
+    it("4.5: Repeated clicks share a single pending stop request", async (t) => {
       state.activity[testRoomId].round = true;
+      const abort = t.mock.method(api, "abortRoom", async () => ({ aborted: true }));
       view.syncSendButtonState();
 
-      for (let i = 0; i < 10; i++) {
-        view.el.send.click();
-        assert.equal(state.activity[testRoomId].round, false);
-        assert.equal(view.el.send.classList.contains("is-stop"), false);
-        assert.equal(view.el.send.title, "发送");
-      }
+      for (let i = 0; i < 10; i++) view.el.send.click();
+      assert.equal(abort.mock.callCount(), 1);
+      await abort.mock.calls[0].result;
     });
 
-    it("4.6: Interleaved workflow stress: start round -> stop round -> type text -> send message -> complete round -> repeat 20 times", async () => {
+    it("4.6: Interleaved workflow stress: start, request stop, receive completion, and send again", async (t) => {
+      t.mock.method(api, "abortRoom", async () => ({ aborted: true }));
       for (let cycle = 0; cycle < 20; cycle++) {
         // Step A: Active round starts
         state.activity[testRoomId].round = true;
@@ -804,7 +796,9 @@ describe("Challenger M3 Composer & Tool Invocations Stress Suite", () => {
         assert.equal(view.el.send.classList.contains("is-stop"), true);
 
         // Step B: User clicks stop
-        view.el.send.click();
+        await view.stopGeneration();
+        state.activity[testRoomId].round = false;
+        view.syncSendButtonState();
         assert.equal(state.activity[testRoomId].round, false);
         assert.equal(view.el.send.classList.contains("is-stop"), false);
 
@@ -827,19 +821,15 @@ describe("Challenger M3 Composer & Tool Invocations Stress Suite", () => {
       }
     });
 
-    it("4.7: Handling state.activity[roomId].sending = true also activates stop mode and click-to-stop correctly", () => {
+    it("4.7: A pending send prevents stop from running before the room accepts the message", () => {
       state.activity[testRoomId].round = false;
       state.activity[testRoomId].sending = true;
       view.syncSendButtonState();
 
       assert.equal(view.el.send.classList.contains("is-stop"), true);
       assert.equal(view.el.send.title, "停止生成");
-
-      view.el.send.click();
-
-      assert.equal(state.activity[testRoomId].sending, false);
-      assert.equal(view.el.send.classList.contains("is-stop"), false);
-      assert.equal(view.el.send.title, "发送");
+      assert.equal(view.el.send.disabled, true);
+      assert.equal(state.activity[testRoomId].sending, true);
     });
   });
 });

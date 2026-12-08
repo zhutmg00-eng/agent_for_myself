@@ -19,7 +19,7 @@ const USAGE = `AgentFusion server
 
 选项:
   -p, --port <n>        监听端口 (默认 8720；被占用时自动 +1 重试，最多 10 次)
-      --host <addr>     监听地址 (默认 127.0.0.1)
+      --host <addr>     回环地址（127.0.0.1、localhost 或 ::1）
       --data-root <dir> 数据根目录 (默认 D:\\AgentFusion，环境变量 FUSION_DATA_ROOT)
   -v, --verbose         输出调试日志 (等价于 FUSION_VERBOSE=1)
   -h, --help            显示本帮助

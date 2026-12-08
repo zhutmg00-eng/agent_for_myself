@@ -88,7 +88,9 @@ FLOORS（deny，不可审批）→ 缓存 always > session > once → 拒绝熔�
 正则均带命令位置锚点，`git commit -m "rm -rf /"` 这样的引号数据不会误伤（对齐
 `approval_detection.py:118-119` 的注释）。地板命中时 `request()` 直接抛错，**没有任何审批路径**。
 
-### 默认模式为什么是 yolo（Lead 集成期修正）
+### 集成期的历史默认模式
+
+自 0.2.0 起，从未保存过审批策略的工作区使用 `smart`。已保存的全局和房间策略沿用原设置。以下记录描述早期集成时选择 `yolo` 的背景。
 
 Hermes 是「一个人对着终端」的产品，smart 问人时人就在键盘前；AgentFusion 是**多智能体群聊**，
 一轮里 boss 分派、coder 跑 `ls; find … | head`、librarian 落盘，全程没有人逐条批准。

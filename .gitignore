@@ -3,6 +3,13 @@
 /dist/
 /build/
 /out/
+/.taste-skill/
+/.mimosa/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
 
 # 运行数据（默认在 D:\AgentFusion；若有人用 FUSION_DATA_ROOT 指到仓库内，也不会被提交）
 /data/

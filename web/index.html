@@ -4,18 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AgentFusion</title>
-<meta name="description" content="AgentFusion — 群聊智能体工作台 · pi 内核">
+<meta name="description" content="AgentFusion 本地多智能体工作台">
 <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/workspace.css">
 </head>
 <body>
 <div class="app" id="app">
 
   <header class="titlebar" id="titlebar">
     <div class="tb-left">
+      <button class="tb-btn mobile-menu" id="btn-mobile-menu" type="button" aria-label="打开导航" aria-expanded="false" aria-controls="sidebar" hidden>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 5h13M3.5 10h13M3.5 15h13"/></svg>
+      </button>
       <span class="brand-mark" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none">
           <path d="M12 4.8 5.8 16.8h12.4L12 4.8Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" opacity="0.45"/>
@@ -26,10 +27,9 @@
         </svg>
       </span>
       <span class="brand-name">AgentFusion</span>
-      <span class="brand-sub">pi 内核工作台</span>
     </div>
     <div class="tb-center">
-      <div class="tb-title" id="tb-title">Chief</div>
+      <div class="tb-title" id="tb-title">工作台</div>
     </div>
     <div class="tb-right">
       <span class="conn-pill" id="conn-pill" title="网络连接状态" aria-label="网络连接状态"><span class="conn-dot" id="conn-dot"></span><span id="conn-text">连接中</span></span>
@@ -64,6 +64,10 @@
           <span class="new-pill-text">新建群聊</span>
           <kbd class="shortcut-hint">Ctrl N</kbd>
         </button>
+        <button class="workspace-nav" id="btn-workspace" type="button" aria-label="工作台" title="工作台" aria-current="page">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="2"/><path d="M3 8h14m-9 0v9"/></svg>
+          <span>工作台</span>
+        </button>
       </div>
 
       <div class="side-scroll" id="side-scroll">
@@ -91,7 +95,7 @@
             </button>
           </header>
           <div class="room-list" id="room-list" aria-live="polite"></div>
-          <div class="side-empty" id="room-empty" style="display:none">还没有群聊</div>
+          <div class="side-empty" id="room-empty" hidden>还没有群聊</div>
         </section>
 
         <section class="side-sec">
@@ -115,9 +119,9 @@
         <div class="side-status-row" id="side-status-row">
           <div class="side-conn-badge ok" id="side-conn-badge" title="服务连接状态">
             <span class="status-lamp" id="side-conn-dot"></span>
-            <span class="status-text" id="side-conn-text">已连接</span>
+            <span class="status-text" id="side-conn-text">连接中</span>
           </div>
-          <span class="foot-model" id="foot-model">DeepSeek V4.1 Flash</span>
+          <span class="foot-model" id="foot-model">—</span>
         </div>
 
         <div class="side-foot-actions">
@@ -135,8 +139,9 @@
       </div>
     </aside>
 
+    <button class="mobile-scrim" id="mobile-scrim" type="button" tabindex="-1" aria-label="关闭导航" hidden></button>
     <main class="main" id="main">
-      <div class="view" id="view" role="main"></div>
+      <div class="view" id="view"></div>
     </main>
 
     <aside class="inspector inspector-drawer" id="inspector" hidden></aside>

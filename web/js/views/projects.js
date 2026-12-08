@@ -94,7 +94,7 @@ export function openProjectModal({ onActivated } = {}) {
       <div class="modal-head">
         <div>
           <h2>项目管理 · 工作目录绑定</h2>
-          <p>为智能体指定本地代码仓或资料目录；群聊与 1v1 私聊的工具读写与终端命令均将在绑定目录内执行。</p>
+        <p>绑定本地代码仓或资料目录，作为相关群聊和私聊的默认工作目录。</p>
         </div>
         <span class="spacer"></span>
         <button class="modal-close" data-close aria-label="关闭">${ICONS.close}</button>

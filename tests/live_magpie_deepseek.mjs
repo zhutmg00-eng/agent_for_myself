@@ -1,5 +1,5 @@
 /**
- * tests/live_magpie_deepseek.test.mjs
+ * tests/live_magpie_deepseek.mjs
  * Live End-to-End Test Suite connecting directly to the local Magpie Gateway (http://127.0.0.1:3425/v1)
  * and executing real model routing through DeepSeek (prioritizing workbuddy/deepseek-v4.1-flash,
  * falling back to opencode-go/deepseek-v4.1-flash).

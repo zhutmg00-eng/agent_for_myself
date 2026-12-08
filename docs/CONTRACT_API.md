@@ -1,5 +1,7 @@
 # AgentHarness HTTP / SSE API Contract
 
+For current AgentFusion startup and HTTP behavior, see [the local API guide](API.md).
+
 > **Status:** authoritative, reverse-engineered from the Python backend **without running it**.
 > **Purpose:** precise enough to re-implement the server on Node.js so that the existing
 > `agentharness/frontend/web` UI works unchanged (or with only the adaptations named in

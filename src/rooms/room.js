@@ -29,6 +29,9 @@ import { appendDeferredReminderToPrompt } from "../engine/cache_optimizer.js";
 
 export { DEFAULT_TURN_TIMEOUT_MS };
 
+const APPROVAL_WAIT_BUDGET_MS = 10 * 60_000;
+const APPROVAL_POLL_MS = 500;
+
 /**
  * 5-tier precedence hierarchy for turn timeout:
  * 1. Explicit turnOptions: turnTimeoutMs or timeoutMs
@@ -454,6 +457,8 @@ export class Room {
       project_id: this.project_id || null,
       orchestrator_mode: this.owner_id ? "dispatch" : "legacy",
       status: this.status,
+      round_running: this.round_running > 0,
+      active_round_id: this.round_running ? this.last_round_id : null,
       relays: this.relays,
       child_rooms: [...(this.child_rooms || [])],
       subgroup_history: [...(this.subgroup_history || [])],
@@ -1188,34 +1193,49 @@ export class Room {
         this._activeTurnController = controller;
         let timedOut = false;
         let timer = null;
-
-        if (timeoutMs > 0 && Number.isFinite(timeoutMs)) {
-          timer = setTimeout(() => {
-            timedOut = true;
-            controller.abort(new Error(`Watchdog timeout after ${timeoutMs}ms`));
-          }, timeoutMs);
-          if (typeof timer.unref === "function") timer.unref();
-        }
-
         const turnStartMs = Date.now();
         const graceMs = Math.min(2000, Math.max(200, Math.floor(timeoutMs * 0.2)));
+        const approvalDeadline = turnStartMs + timeoutMs + APPROVAL_WAIT_BUDGET_MS;
+        let waitedForApproval = false;
         let hardTimer = null;
-        const hardCutoffPromise = new Promise((resolve) => {
+        const { promise: hardCutoffPromise, resolve: forceCutoff } = Promise.withResolvers();
+        const onDeadline = () => {
+          const remaining = approvalDeadline - Date.now();
+          if (!controller.signal.aborted && remaining > 0) {
+            let pending = false;
+            try {
+              pending = Boolean(this.approval?.pending?.({ roomId: this.room_id, botId: nextId, limit: 1 })?.length);
+            } catch (err) {
+              log.warn("approval check at watchdog deadline failed", err?.message || err);
+            }
+            if (pending || waitedForApproval) {
+              // Give an operator time to decide. Once resolved, give the model
+              // an execution window again, within the same bounded turn budget.
+              const delay = pending ? APPROVAL_POLL_MS : timeoutMs;
+              waitedForApproval = pending;
+              timer = setTimeout(onDeadline, Math.min(remaining, delay));
+              timer.unref?.();
+              return;
+            }
+          }
+          timedOut = !controller.signal.aborted;
+          const reason = `Watchdog timeout after ${timeoutMs}ms`;
+          if (timedOut) controller.abort(new Error(reason));
           hardTimer = setTimeout(() => {
-            timedOut = true;
-            controller.abort(new Error(`Watchdog timeout after ${timeoutMs}ms (forced cutoff)`));
-            resolve({
+            forceCutoff({
               __hardCutoff: true,
               text: "",
-              error: `Watchdog timeout after ${timeoutMs}ms`,
+              error: timedOut ? reason : (controller.signal.reason?.message || "Turn aborted"),
               ms: Date.now() - turnStartMs,
               usage: null,
               aborted: true,
-              timedOut: true,
+              timedOut,
             });
-          }, timeoutMs + graceMs);
-          if (typeof hardTimer.unref === "function") hardTimer.unref();
-        });
+          }, graceMs);
+          hardTimer.unref?.();
+        };
+        timer = setTimeout(onDeadline, timeoutMs);
+        timer.unref?.();
 
         let result = { text: "", error: null, ms: 0, usage: null };
         try {

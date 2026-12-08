@@ -14,6 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Store, defaultPermissions } from "../src/store.js";
 import { EventBus } from "../src/events.js";
+import { createApproval } from "../src/approval.js";
 import {
   Room,
   DEFAULT_TURN_TIMEOUT_MS,
@@ -220,6 +221,35 @@ test("Feature 17: Watchdog timeout triggers AbortSignal and breaks hung runner w
   });
   await room._queue;
   assert.ok(secondTurnExecuted, "Queue must remain operational after watchdog timeout");
+});
+
+test("Feature 17: The watchdog gives pending room approvals time for an operator decision", async () => {
+  const { room, store } = await makeRoom({ name: "watchdog_approval", members: ["boss"] });
+  const approval = createApproval({ store });
+  room.approval = approval;
+  const { promise: spawned, resolve: beginWait } = Promise.withResolvers();
+  room.runnerFor = (botId) => ({
+    async run({ signal }) {
+      const request = approval.request({
+        tool: "bash",
+        input: { command: "echo first && echo second" },
+        ctx: { roomId: room.room_id, botId },
+      });
+      beginWait({ id: request.id, signal });
+      const decision = await approval.waitFor(request.id, { signal });
+      return { text: decision.outcome, toolsUsed: [] };
+    },
+    dispose() {},
+  });
+
+  const turn = room.runRound({ instruction: "Approval status check", turnTimeoutMs: 50 });
+  const { id, signal } = await spawned;
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(signal.aborted, false);
+  assert.equal(approval.resolve(id, { decision: "allow", scope: "once" }).ok, true);
+  await turn;
+  assert.equal(signal.aborted, false);
+  assert.ok(room.message_log.some((message) => message.content === "allow"));
 });
 
 test("Feature 17: Watchdog hard cutoff breaks runner that ignores AbortSignal", async () => {

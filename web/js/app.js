@@ -1,7 +1,7 @@
 /* App shell: sidebar, rail tooltips, routing, inspector, command search, shortcuts. */
 
 import {
-  state, boot, subscribe, openRoom, openChief, openBot, createRoom,
+  state, boot, subscribe, openRoom, openChief, openBot, openWorkspace, createRoom,
   roomLastPreview, roomTitle, profileOf,
   sortedRooms, refreshHealth, pendingApprovalCount, applyTheme,
   activeProject, dmLastPreview, toggleInspector,
@@ -13,6 +13,7 @@ import {
 import { ChiefView, chiefInspectorHTML } from "./views/chief.js";
 import { GroupView, groupInspectorHTML, bindGroupInspector } from "./views/group.js";
 import { BotView } from "./views/bot.js";
+import { WorkspaceView } from "./views/workspace.js";
 import { openSettings } from "./views/settings.js";
 import { openProjectModal, projectInspectorHTML, bindProjectInspector } from "./views/projects.js";
 import { setMentionColorizer } from "./markdown.js";
@@ -120,6 +121,42 @@ function bindShell() {
   initSidebarMode();
   bindRailTooltips();
   els.btnToggleSidebar?.addEventListener("click", toggleSidebar);
+  const mobile = window.matchMedia("(max-width: 600px)");
+  const menuButton = $("#btn-mobile-menu");
+  const scrim = $("#mobile-scrim");
+  const closeMobileMenu = (restoreFocus = false) => {
+    els.app.classList.remove("has-mobile-nav");
+    menuButton.setAttribute("aria-expanded", "false");
+    menuButton.setAttribute("aria-label", "打开导航");
+    $("#main").inert = false;
+    scrim.hidden = true;
+    if (restoreFocus) menuButton.focus();
+  };
+  const syncMobileMenu = () => {
+    menuButton.hidden = !mobile.matches;
+    closeMobileMenu();
+    if (mobile.matches) setSidebarMode("expanded", false);
+    else initSidebarMode();
+  };
+  syncMobileMenu();
+  mobile.addEventListener("change", syncMobileMenu);
+  menuButton.addEventListener("click", () => {
+    if (els.app.classList.contains("has-mobile-nav")) {
+      closeMobileMenu(true);
+      return;
+    }
+    els.app.classList.add("has-mobile-nav");
+    menuButton.setAttribute("aria-expanded", "true");
+    menuButton.setAttribute("aria-label", "关闭导航");
+    $("#main").inert = true;
+    scrim.hidden = false;
+    $("#btn-workspace").focus();
+  });
+  scrim.addEventListener("click", () => closeMobileMenu(true));
+  els.sidebar.addEventListener("click", (ev) => {
+    if (mobile.matches && ev.target.closest("button")) closeMobileMenu(true);
+  }, true);
+  $("#btn-workspace").addEventListener("click", openWorkspace);
   els.chiefCard.addEventListener("click", () => openChief());
   $("#btn-new").addEventListener("click", openNewGroup);
   $("#btn-new-room").addEventListener("click", openNewGroup);
@@ -157,8 +194,13 @@ function bindShell() {
     const mod = ev.ctrlKey || ev.metaKey;
     if (mod && ev.key.toLowerCase() === "k") { ev.preventDefault(); openSearch(); }
     if (mod && ev.key.toLowerCase() === "n") { ev.preventDefault(); openNewGroup(); }
-    if (mod && ev.key.toLowerCase() === "b") { ev.preventDefault(); toggleSidebar(); }
+    if (mod && ev.key.toLowerCase() === "b") { ev.preventDefault(); mobile.matches ? menuButton.click() : toggleSidebar(); }
     if (mod && ev.key === ",") { ev.preventDefault(); openSettings(); }
+    if (ev.key === "Escape" && els.app.classList.contains("has-mobile-nav")) {
+      ev.preventDefault();
+      closeMobileMenu(true);
+      return;
+    }
     if (ev.key === "Escape" && state.inspector && !document.querySelector(".modal-backdrop")) {
       state.inspector = null;
       renderInspector(true);
@@ -182,7 +224,7 @@ function renderRoomList() {
   if (isLoading) {
     els.roomList.setAttribute("aria-busy", "true");
     els.roomList.classList.add("is-loading");
-    if (els.roomEmpty) els.roomEmpty.style.display = "none";
+    if (els.roomEmpty) els.roomEmpty.hidden = true;
     if (!roomsWereSkeleton || !els.roomList.querySelector(".room-skeleton-row")) {
       els.roomList.innerHTML = roomSkeletonHTML(4);
     }
@@ -194,7 +236,7 @@ function renderRoomList() {
   roomsWereSkeleton = false;
   els.roomList.removeAttribute("aria-busy");
   els.roomList.classList.remove("is-loading");
-  if (els.roomEmpty) els.roomEmpty.style.display = rooms.length ? "none" : "block";
+  if (els.roomEmpty) els.roomEmpty.hidden = rooms.length > 0;
   els.roomList.innerHTML = rooms.map((room, idx) => {
     const active = state.view.type === "group" && state.view.id === room.room_id;
     const preview = roomLastPreview(room.room_id);
@@ -291,10 +333,13 @@ function modelLabel() {
 
 function renderTitle() {
   let title = "";
-  if (state.view.type === "chief") title = "Chief";
+  if (state.view.type === "workspace") title = "工作台";
+  else if (state.view.type === "chief") title = "Chief";
   else if (state.view.type === "group") title = roomTitle(state.roomById[state.view.id]);
   else if (state.view.type === "bot") title = profileOf(state.view.id).name;
   els.tbTitle.textContent = title;
+  if (state.view.type === "workspace") $("#btn-workspace").setAttribute("aria-current", "page");
+  else $("#btn-workspace").removeAttribute("aria-current");
   document.title = title ? `${title} · AgentFusion` : "AgentFusion";
 }
 
@@ -306,7 +351,16 @@ function renderView() {
     currentView = null;
     currentKey = key;
     els.view.innerHTML = "";
-    if (type === "chief") {
+    if (type === "workspace") {
+      currentView = new WorkspaceView(els.view, {
+        create: openNewGroup,
+        search: openSearch,
+        project: openProjectModal,
+        approvals: () => openSettings({ tab: "approvals" }),
+        settings: openSettings,
+      });
+      currentView.mount();
+    } else if (type === "chief") {
       currentView = new ChiefView(els.view);
       currentView.mount();
     } else if (type === "group") {
@@ -316,7 +370,7 @@ function renderView() {
       currentView = new BotView(els.view, id);
       currentView.mount();
     }
-  }
+  } else if (type === "workspace") currentView.update();
 }
 
 function renderInspector(force = false) {

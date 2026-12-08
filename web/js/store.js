@@ -8,7 +8,7 @@ const listeners = new Set();
 let eventSource = null;
 
 export const state = {
-  view: { type: "chief", id: null },
+  view: { type: "workspace", id: null },
   ready: false,
   connected: false,
   connecting: true,
@@ -20,6 +20,7 @@ export const state = {
   roomById: {},
   roomsLoading: true,
   roomsLoaded: false,
+  roomsError: "",
   messages: {},          // roomId -> message[] (chat + cards)
   files: {},             // roomId -> file[]
   activity: {},          // roomId -> { round: bool, typing: Set, tools: Map }
@@ -43,7 +44,7 @@ export const state = {
   context: null,
   stats: null,
   approvals: {           // E26 审批：默认全空，等 refreshApprovals() 填充
-    mode: "yolo",
+    mode: null,
     approvals: [],
     stats: {},
     audit: [],
@@ -119,14 +120,17 @@ export async function boot() {
     ]);
     if (bots.status === "fulfilled") setBots(bots.value.bots || []);
     if (rooms.status === "fulfilled") setRooms(rooms.value.rooms || []);
+    else state.roomsError = rooms.reason?.message || "无法加载群聊";
     if (settings.status === "fulfilled") state.settings = settings.value;
     if (health.status === "fulfilled") state.health = health.value;
+    else state.error = health.reason?.message || "无法连接本地服务";
     if (models.status === "fulfilled") state.models = models.value.data || models.value.models || [];
     if (skills.status === "fulfilled") state.skills = skills.value.skills || [];
     if (hooks.status === "fulfilled") state.hooks = hooks.value;
     if (context.status === "fulfilled") state.context = context.value;
     if (stats.status === "fulfilled") state.stats = stats.value;
     if (approvals.status === "fulfilled") applyApprovalsPayload(approvals.value);
+    else state.approvals.error = approvals.reason?.message || "无法加载待审批请求";
     if (automation.status === "fulfilled") state.automation = automation.value;
     if (projects.status === "fulfilled") setProjects(projects.value?.projects || [], projects.value?.active_project_id || null);
     if (dms.status === "fulfilled") setDms(dms.value?.dms || []);
@@ -202,13 +206,17 @@ function setRooms(rawRooms) {
     if (!state.messages[room.room_id]) state.messages[room.room_id] = [];
     if (!state.files[room.room_id]) state.files[room.room_id] = [];
     if (!state.activity[room.room_id]) state.activity[room.room_id] = newActivity();
+    if (typeof room.round_running === "boolean") {
+      state.activity[room.room_id].round = room.round_running;
+      state.activity[room.room_id].roundId = room.active_round_id ?? null;
+    }
     if (state.unread[room.room_id] == null) state.unread[room.room_id] = 0;
   }
 }
 
 export function newActivity() {
   return {
-    round: false, typing: new Set(), tools: new Map(), turnTools: new Map(),
+    round: false, roundId: null, typing: new Set(), tools: new Map(), turnTools: new Map(),
     memberStarted: new Map(), // botId -> ts when their turn began (thinking timer)
   };
 }
@@ -222,6 +230,10 @@ export async function refreshRooms({ showSkeleton = false } = {}) {
   try {
     const data = await api.rooms();
     setRooms(data.rooms || (Array.isArray(data) ? data : []));
+    state.roomsError = "";
+  } catch (err) {
+    state.roomsError = err.message || "无法加载群聊";
+    throw err;
   } finally {
     state.roomsLoading = false;
     state.roomsLoaded = true;
@@ -232,8 +244,11 @@ export async function refreshRooms({ showSkeleton = false } = {}) {
 export async function refreshHealth() {
   try {
     state.health = await api.health();
-    emit();
-  } catch { /* health poll is best-effort */ }
+    state.error = "";
+  } catch (err) {
+    state.error = err.message || "无法连接本地服务";
+  }
+  emit();
 }
 
 export async function refreshModels({ refresh = false } = {}) {
@@ -499,7 +514,7 @@ function applyApprovalsPayload(data) {
   const stats = data && typeof data.stats === "object" && data.stats ? data.stats : prev.stats || {};
   state.approvals = {
     ...prev,
-    mode: data?.mode || prev.mode || "yolo",
+    mode: data?.mode || prev.mode || null,
     approvals: Array.isArray(data?.approvals) ? data.approvals : prev.approvals || [],
     stats,
     at: new Date().toISOString(),
@@ -834,6 +849,12 @@ export async function openRoom(roomId) {
   await loadRoom(roomId);
 }
 
+export function openWorkspace() {
+  state.view = { type: "workspace", id: null };
+  state.inspector = null;
+  emit();
+}
+
 export function openChief() {
   state.view = { type: "chief", id: null };
   if (state.inspector?.type === "group") state.inspector = null;
@@ -1010,7 +1031,13 @@ function connectEvents() {
       state.connecting = false;
       state.error = "";
       // 断线期间可能有人裁决过审批：重连时补一次拉取（首连由 boot() 负责）。
-      if (everConnected) scheduleApprovalsRefresh(60);
+      if (everConnected || state.roomsError || !state.approvals.at) {
+        scheduleApprovalsRefresh(60);
+        refreshRooms().catch(() => {});
+        refreshProjects().catch(() => {});
+        refreshBots().catch(() => {});
+        refreshHealth();
+      }
       everConnected = true;
       emit();
     },
@@ -1236,11 +1263,13 @@ export function applyEvent(evt) {
         }
         case "round_started": {
           act.round = true;
+          act.roundId = payload?.round_id || null;
           changed = true;
           break;
         }
         case "round_completed": {
           act.round = false;
+          act.roundId = null;
           act.typing.clear();
           act.tools.clear();
           changed = true;

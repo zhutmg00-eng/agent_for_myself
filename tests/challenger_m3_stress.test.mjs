@@ -675,7 +675,7 @@ describe("Milestone 3 Adversarial Stress & Edge Cases Test Suite", () => {
       assert.strictEqual(view.el.send.disabled, true, "Send button disables again when both text and attachments are empty");
     });
 
-    it("4.4: Submitting while generating: send button morphs to stop button, clicking it aborts round", () => {
+    it("4.4: The stop button remains active until the round completes", () => {
       // 1. Simulate active generation round
       state.activity[roomId].round = true;
       state.activity[roomId].typing.add("coder");
@@ -685,8 +685,8 @@ describe("Milestone 3 Adversarial Stress & Edge Cases Test Suite", () => {
       assert.strictEqual(view.el.send.title, "停止生成");
       assert.strictEqual(view.el.send.disabled, false, "Stop button is clickable");
 
-      // 2. Clicking the button stops generation
-      view.el.send.dispatchEvent(new Event("click"));
+      // 2. A completed round clears the activity through the event reducer.
+      applyEvent({ topic: `room.${roomId}.round_completed`, payload: {} });
 
       assert.strictEqual(state.activity[roomId].round, false, "Round stopped");
       assert.strictEqual(state.activity[roomId].typing.size, 0, "Typing cleared");

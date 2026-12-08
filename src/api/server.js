@@ -217,10 +217,6 @@ function isEmptyObject(value) {
 
 /* --------------------------------------------------------------- responses */
 
-function applyCors(res) {
-  res.setHeader("Access-Control-Allow-Origin", "*");
-}
-
 function sendJson(res, status, data) {
   if (res.writableEnded || res.headersSent) return;
   let body;
@@ -231,7 +227,6 @@ function sendJson(res, status, data) {
     body = Buffer.from(JSON.stringify({ error: `serialization failed: ${errorMessage(err)}` }), "utf8");
   }
   try {
-    applyCors(res);
     res.writeHead(status, {
       "Content-Type": "application/json; charset=utf-8",
       "Content-Length": body.length,
@@ -251,7 +246,6 @@ function sendJson(res, status, data) {
 function sendBuffer(res, status, payload, { contentType = "application/octet-stream", cacheControl = "no-cache" } = {}) {
   if (res.writableEnded || res.headersSent) return;
   try {
-    applyCors(res);
     res.writeHead(status, {
       "Content-Type": contentType,
       "Content-Length": payload.length,
@@ -269,9 +263,6 @@ function sendBuffer(res, status, payload, { contentType = "application/octet-str
 
 function sendOptions(res) {
   res.writeHead(204, {
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization",
     "Content-Length": 0,
   });
   res.end();
@@ -430,6 +421,7 @@ export async function createApp(options = {}) {
           events: app.events,
           gatewayUrl: storedInitSettings.gateway_url || undefined,
           defaultModel: storedInitSettings.model || undefined,
+          skipGateway: options.skipGateway === true,
         });
         app.wiring.engine = "ok";
       } catch (err) {
@@ -2079,7 +2071,6 @@ function statFile(file) {
 
 function sendFile(res, file, stat) {
   const ext = path.extname(file).toLowerCase();
-  applyCors(res);
   res.writeHead(200, {
     "Content-Type": MIME[ext] || "application/octet-stream",
     "Content-Length": stat.size,
@@ -2120,7 +2111,6 @@ function handleSse(app, req, res, url) {
   res.writeHead(200, {
     "Content-Type": "text/event-stream",
     "Cache-Control": "no-cache",
-    "Access-Control-Allow-Origin": "*",
     Connection: "keep-alive",
   });
   res.flushHeaders?.();
@@ -2131,8 +2121,16 @@ function handleSse(app, req, res, url) {
     /* best effort */
   }
 
-  const requested = qInt(url, "after_seq", 0);
-  let lastSeq = Number.isFinite(requested) ? Math.max(0, Math.trunc(requested)) : 0;
+  const latestSeq = Number.isSafeInteger(app.events.lastSeq) ? app.events.lastSeq : 0;
+  const cursor = req.headers["last-event-id"];
+  const resumed = typeof cursor === "string" && /^\d+$/.test(cursor) && Number.isSafeInteger(Number(cursor));
+  const requested = resumed ? Number(cursor) : Math.max(0, qInt(url, "after_seq", 0));
+  const replayLimit = 2000;
+  // A fresh connection starts at the live edge. A reconnect catches up over a
+  // bounded window, and a cursor from a replaced database resets to the live edge.
+  let lastSeq = resumed || requested > 0
+    ? clamp(requested, Math.max(0, latestSeq - replayLimit), latestSeq)
+    : latestSeq;
 
   const client = {
     res,
@@ -2145,20 +2143,6 @@ function handleSse(app, req, res, url) {
     },
   };
   app.sse.add(client);
-
-  // Optional backfill (extra capability; the UI never asks for it). Frames stay
-  // 3-key per CONTRACT_API §9.1.
-  if (lastSeq > 0) {
-    for (const event of listEvents(app, { afterSeq: lastSeq, limit: 2000 })) {
-      if (event.seq <= lastSeq) continue;
-      lastSeq = event.seq;
-      try {
-        res.write(`data: ${JSON.stringify({ topic: event.topic, sender: event.sender, payload: event.payload })}\n\n`);
-      } catch {
-        /* client vanished */
-      }
-    }
-  }
 
   let closed = false;
   let heartbeat = null;
@@ -2174,16 +2158,26 @@ function handleSse(app, req, res, url) {
       /* ignore */
     }
   };
-  const unsubscribe = app.events.subscribe((event) => {
+  const writeEvent = (event) => {
     if (closed) return;
-    if (typeof event.seq === "number" && event.seq <= lastSeq) return;
-    if (typeof event.seq === "number") lastSeq = event.seq;
+    const sequenced = Number.isSafeInteger(event.seq);
+    if (sequenced && event.seq <= lastSeq) return;
     try {
-      res.write(`data: ${JSON.stringify({ topic: event.topic, sender: event.sender, payload: event.payload })}\n\n`);
+      const data = JSON.stringify({ topic: event.topic, sender: event.sender, payload: event.payload });
+      res.write(`${sequenced ? `id: ${event.seq}\n` : ""}data: ${data}\n\n`);
+      if (sequenced) lastSeq = event.seq;
     } catch {
       cleanup();
     }
-  });
+  };
+  const unsubscribe = app.events.subscribe(writeEvent);
+  if (lastSeq < latestSeq) {
+    for (const event of listEvents(app, { afterSeq: lastSeq, limit: replayLimit })) writeEvent(event);
+  }
+  if (closed) return;
+  lastSeq = Math.max(lastSeq, latestSeq);
+  // An id-only frame gives EventSource a reconnect cursor even on a quiet stream.
+  res.write(`id: ${lastSeq}\n\n`);
   heartbeat = setInterval(() => {
     if (closed) return;
     try {
@@ -2624,6 +2618,7 @@ const ROUTES = {
   roomLearn: /^\/api\/rooms\/([^/]+)\/learn$/,
   roomFile: /^\/api\/rooms\/([^/]+)\/files\/([^/]+)$/,
   roomSay: /^\/api\/rooms\/([^/]+)\/say$/,
+  roomAbort: /^\/api\/rooms\/([^/]+)\/abort$/,
   room: /^\/api\/rooms\/([^/]+)$/,
   threadEvents: /^\/api\/thread\/([^/]+)\/events$/,
   // Hermes 吸收层（docs/hermes/）：审批单 / 技能提案 / 记忆条目
@@ -2662,7 +2657,7 @@ async function handleApi(app, req, res, url) {
       status: "ok",
       model: currentModel(app),
       workspace_root: DIRS.workspace,
-      gateway_url: GATEWAY_URL,
+      gateway_url: app.engine?.gatewayUrl || GATEWAY_URL,
       service: "AgentFusion",
       version: APP_VERSION,
       kernel: kernelLabel(),
@@ -2671,7 +2666,7 @@ async function handleApi(app, req, res, url) {
       data_root: DATA_ROOT,
       gateway: {
         ok: Boolean(gatewayStatus.ok),
-        url: gatewayStatus.url || GATEWAY_URL,
+        url: app.engine?.gatewayUrl || GATEWAY_URL,
         models: catalog.models.length,
         error: gatewayStatus.error || null,
       },
@@ -3539,6 +3534,23 @@ async function handleApi(app, req, res, url) {
     return sendJson(res, result.status, result.body);
   }
 
+  const abortMatch = pathname.match(ROUTES.roomAbort);
+  if (abortMatch && method === "POST") {
+    const roomId = safeDecode(abortMatch[1]);
+    if (badPathId(roomId) || !roomExists(app, roomId)) return notFound(res, "room not found");
+    const body = await readJson(req);
+    if (body.round_id != null && typeof body.round_id !== "string") {
+      return sendJson(res, 400, { error: "round_id must be a string" });
+    }
+    const room = getRoomObject(app, roomId);
+    if (!room || typeof room.abortRound !== "function") {
+      return sendJson(res, 503, { error: "room runtime unavailable" });
+    }
+    const matchesRound = body.round_id == null || body.round_id === room.last_round_id;
+    const aborted = room.round_running > 0 && matchesRound && room.abortRound("Stopped by the operator");
+    return sendJson(res, 200, { ok: true, room_id: roomId, aborted });
+  }
+
   /* E19 / E20 single room */
   const roomMatch = pathname.match(ROUTES.room);
   if (roomMatch && (method === "GET" || method === "PUT")) {
@@ -3630,13 +3642,45 @@ async function handleApi(app, req, res, url) {
 
 /* -------------------------------------------------------------- http layer */
 
+const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
 function createHandler(app) {
   return (req, res) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("Content-Security-Policy", [
+      "default-src 'self'",
+      "script-src 'self'",
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' data: blob:",
+      "font-src 'self' data:",
+      "object-src 'none'",
+      "base-uri 'none'",
+      "form-action 'self'",
+      "frame-ancestors 'none'",
+    ].join("; "));
+
+    // Match the actual listening port and reject non-local names, including
+    // requests routed to loopback through a DNS name controlled by a website.
+    const authority = (req.headers.host || "").toLowerCase();
+    const port = req.socket.localPort;
+    const allowedAuthority = [...LOCAL_HOSTS].some((name) =>
+      authority === `${name}:${port}` || (port === 80 && authority === name));
+    if (!allowedAuthority) return sendJson(res, 403, { error: "local HTTP host required" });
+    const base = new URL(`http://${authority}`);
     let url;
     try {
-      url = new URL(req.url || "/", `http://${req.headers?.host || "127.0.0.1"}`);
+      url = new URL(req.url || "/", base);
     } catch {
-      url = new URL("http://127.0.0.1/");
+      return sendJson(res, 400, { error: "invalid request URL" });
+    }
+    if (url.origin !== base.origin) return sendJson(res, 400, { error: "invalid request origin" });
+    const linkedHome = req.method === "GET" && url.pathname === "/" &&
+      req.headers["sec-fetch-mode"] === "navigate" && req.headers["sec-fetch-dest"] === "document";
+    if ((req.headers.origin && req.headers.origin !== base.origin) ||
+        (!linkedHome && ["cross-site", "same-site"].includes(req.headers["sec-fetch-site"]))) {
+      return sendJson(res, 403, { error: "same-origin access required" });
     }
     app.stats.requests += 1;
     const method = req.method || "GET";
@@ -3771,6 +3815,13 @@ async function shutdownServer(app, server) {
 export async function startServer(options = {}) {
   const requestedPort = Number(options.port ?? PORT_DEFAULT);
   const host = options.host || HOST;
+  const urlHost = host === "::1" ? "[::1]" : host;
+  if (host === "[::1]" || !LOCAL_HOSTS.has(urlHost)) {
+    throw new Error("AgentFusion only supports loopback binding (127.0.0.1, localhost, or ::1).");
+  }
+  if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) {
+    throw new Error("Invalid AgentFusion listening port.");
+  }
   const app = options.app || (await createApp(options));
   app.host = host;
   const handler = createHandler(app);
@@ -3778,7 +3829,7 @@ export async function startServer(options = {}) {
   let server = null;
   let actualPort = requestedPort;
   let lastError = null;
-  for (let attempt = 0; attempt < MAX_PORT_RETRIES; attempt += 1) {
+  for (let attempt = 0; attempt < MAX_PORT_RETRIES && requestedPort + attempt <= 65535; attempt += 1) {
     const candidate = requestedPort + attempt;
     try {
       server = await listenOnce(handler, host, candidate);
@@ -3793,14 +3844,17 @@ export async function startServer(options = {}) {
         log.warn(`port ${candidate} unavailable (${code}); trying ${candidate + 1}`);
         continue;
       }
+      if (!options.app) await disposeApp(app);
       throw err;
     }
   }
-  if (!server) throw lastError || new Error("could not bind an HTTP port");
+  if (!server) {
+    if (!options.app) await disposeApp(app);
+    throw lastError || new Error("could not bind an HTTP port");
+  }
 
   app.port = actualPort;
-  const displayHost = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
-  const url = `http://${displayHost}:${actualPort}`;
+  const url = `http://${urlHost}:${actualPort}`;
   app.url = url;
 
   let closed = false;

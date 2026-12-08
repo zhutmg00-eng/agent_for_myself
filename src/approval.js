@@ -83,11 +83,8 @@ export const APPROVAL_MODES = ["yolo", "smart", "ask"]; // 宽松 -> 严格
 export const DECISIONS = ["allow", "deny", "ask"];
 export const SCOPES = ["once", "session", "always"];
 
-// 默认 yolo：地板（C 盘 / rm -rf / / 格式化 / 关机 / 凭据外泄）仍然生效，但不再逐条问人。
-// 为什么不是 smart：群聊里的成员每轮都要跑复合 shell（`ls; find … | head`）和写文件，
-// 没有人在键盘前逐条批准；默认 smart 会把整轮挂起到超时（实测 e2e 两次卡在 coder 的
-// 只读探索命令上）。smart / ask 是**显式开启的监督模式**，通过 UI 或 PUT /api/approval/mode 设置。
-const DEFAULT_MODE = "yolo";
+// Use supervised operation if the workspace has never saved an approval mode.
+const DEFAULT_MODE = "smart";
 const GLOBAL_SCOPE = "global";
 const CACHE_ALL = "*";
 const DEFAULT_TTL_MS = 10 * 60_000;

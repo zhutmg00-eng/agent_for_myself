@@ -571,15 +571,20 @@ export class GroupView {
     }
   }
 
-  stopGeneration() {
-    if (state.activity[this.roomId]) {
-      state.activity[this.roomId].round = false;
-      state.activity[this.roomId].sending = false;
-      state.activity[this.roomId].typing.clear();
-      state.activity[this.roomId].tools.clear();
-    }
+  async stopGeneration() {
+    const activity = state.activity[this.roomId];
+    if (!activity?.round || activity.sending || this.stopping) return;
+    this.stopping = true;
     this.syncSendButtonState();
-    toast("已停止生成", "info");
+    try {
+      const { aborted } = await api.abortRoom(this.roomId, activity.roundId);
+      toast(aborted ? "已请求停止，等待回合结束" : "该回合已结束或发生切换", "info");
+    } catch (err) {
+      toast(`停止失败：${err.message}`, "error");
+    } finally {
+      this.stopping = false;
+      this.syncSendButtonState();
+    }
   }
 
   syncSendButtonState() {
@@ -593,7 +598,7 @@ export class GroupView {
       this.el.send.innerHTML = '<svg viewBox="0 0 20 20" class="stop-icon"><rect x="5.5" y="5.5" width="9" height="9" rx="1.8" fill="currentColor"/></svg>';
       this.el.send.title = "停止生成";
       this.el.send.setAttribute("aria-label", "停止生成");
-      this.el.send.disabled = false;
+      this.el.send.disabled = Boolean(state.activity[this.roomId]?.sending || this.stopping);
     } else {
       this.el.send.classList.remove("is-stop");
       this.el.send.innerHTML = ICONS.send;

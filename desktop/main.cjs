@@ -541,12 +541,14 @@ function createWindow() {
   });
 
   const wc = win.webContents;
-  wc.on('will-navigate', (event, url) => {
+  const guardNavigation = (event, url) => {
     if (!isAllowedUrl(url)) {
       event.preventDefault();
       openExternal(url);
     }
-  });
+  };
+  wc.on('will-navigate', guardNavigation);
+  wc.on('will-redirect', guardNavigation);
   wc.setWindowOpenHandler(({ url }) => {
     openExternal(url);
     return { action: 'deny' };
@@ -580,7 +582,7 @@ function createWindow() {
 
 function isAllowedUrl(rawUrl) {
   const url = String(rawUrl || '');
-  if (url.startsWith('file:')) return true;
+  if (url === pathToFileURL(path.join(__dirname, 'splash.html')).href) return true;
   if (!SERVER_URL) return false;
   try {
     const target = new URL(url);

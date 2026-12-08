@@ -147,6 +147,12 @@ async function main() {
     });
     const roomId = room.room_id || room.roomId || room.id;
     log("room created:", roomId);
+    // This fixture produces a document through the room file tools. Remove
+    // shell tools from this one room so the unattended test needs no operator.
+    await api("PUT", `/api/rooms/${roomId}`, {
+      disabled_toolsets: ["exec"],
+      settings: { watchdog_timeout_ms: 90_000 },
+    });
 
     const seen = new Map();
     const started = Date.now();
@@ -185,7 +191,8 @@ async function main() {
       finished &&
       messageList.length >= 3 &&
       messageList.some((m) => m.speaker === "coder") &&
-      messageList.some((m) => m.speaker === "librarian");
+      messageList.some((m) => m.speaker === "librarian") &&
+      fileList.some((f) => f.file_id && /(?:^|[\\/])intro\.md$/.test(f.path));
     log(ok ? "RESULT: PASS" : "RESULT: FAIL (see above)");
     process.exitCode = ok ? 0 : 1;
   } catch (err) {

@@ -1,0 +1,27 @@
+# 本机 HTTP 与事件接口
+
+默认基址为 `http://127.0.0.1:8720`。端口以启动输出为准，浏览器 UI 从同一地址加载。原生客户端可直接对回环地址发送请求。JSON 写请求使用 `Content-Type: application/json`。
+
+| 方法和路径 | 用途 |
+| --- | --- |
+| `GET /api/health` | 服务版本、网关、内核、模块就绪状态 |
+| `GET /api/rooms`、`GET /api/rooms/:id` | 房间列表与快照，`round_running` 表示读取时是否正在执行回合 |
+| `POST /api/rooms` | 建群，支持 `title`、`members`、`owner_id`、`context_policy`、`project_id` |
+| `POST /api/rooms/:id/say` | 发送 `{"content":"…"}`，接受后在后台运行房间回合 |
+| `POST /api/rooms/:id/abort` | 取消活跃回合，可传 `round_id` 以避免停止随后开始的回合，`aborted` 表示请求是否生效 |
+| `GET /api/projects` | 已绑定项目及活动项目 ID |
+| `GET /api/approvals` | 当前审批模式、待审批请求及统计 |
+| `GET /api/events` | SSE，接收实时消息、工具、房间和审批事件 |
+| `GET /api/thread/:id/events?after_seq=0&limit=500` | 按线程读取事件记录，房间线程 ID 为 `room:<roomId>` |
+| `GET /api/models?refresh=1` | 重新探测模型网关并读取模型目录 |
+| `GET /api/mcp/status`、`GET /api/plugins/status` | MCP 和插件状态 |
+| `GET /api/system/cdrive-audit` | 路径和环境变量隔离审计结果 |
+
+```powershell
+Invoke-RestMethod 'http://127.0.0.1:8720/api/health'
+Invoke-RestMethod 'http://127.0.0.1:8720/api/rooms'
+```
+
+`/api/health` 返回 200 表示 HTTP 服务可达。客户端根据 `gateway.ok`、`wiring` 和 `errors` 判断具体模块状态。实时事件通过 SSE 的 `id` 字段携带序号，JSON 保留 `topic`、`sender` 和 `payload`。重连时服务器依据 `Last-Event-ID` 补发最近 2,000 个序号内的事件，较早记录通过线程接口读取。
+
+主要路由定义见 [Node 服务源码](../src/api/server.js)。[旧版兼容契约](CONTRACT_API.md)记录 Python 上游与移植关系，包含历史端口和访问策略。

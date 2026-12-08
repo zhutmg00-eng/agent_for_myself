@@ -969,13 +969,12 @@ describe("Milestone 3: Chat Feed, Tool Cards & Composer Consolidated Test Suite"
       assert.equal(view.el.send.disabled, false, "Stop button is enabled");
     });
 
-    it("6.15: clicking stop button halts active room generation and reverts send button", () => {
+    it("6.15: the server's round completion clears activity and reverts the send button", () => {
       state.activity[roomId].round = true;
       view.syncSendButtonState();
       assert.equal(view.el.send.classList.contains("is-stop"), true);
 
-      // Click stop
-      view.el.send.click();
+      applyEvent({ topic: `room.${roomId}.round_completed`, payload: {} });
 
       assert.equal(state.activity[roomId].round, false, "Generation round flag cleared");
       assert.equal(view.el.send.classList.contains("is-stop"), false, "Reverts from stop button");

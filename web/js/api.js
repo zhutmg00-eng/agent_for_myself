@@ -62,7 +62,7 @@ export function normalizeHealth(raw) {
     default_model: h.default_model || h.model || "",
     workspace_root: h.workspace_root || "",
     data_root: h.data_root || h.workspace_root || "",
-    gateway_url: h.gateway_url || gateway.url || "",
+    gateway_url: gateway.url || h.gateway_url || "",
     gateway_ok: typeof gateway.ok === "boolean" ? gateway.ok : Boolean(h.gateway_url),
     gateway_models: Number(gateway.models || 0),
     gateway_error: gateway.error || null,
@@ -70,6 +70,7 @@ export function normalizeHealth(raw) {
     bots: Number(h.bots || 0),
     sse_clients: Number(h.sse_clients || 0),
     uptime_ms: Number(h.uptime_ms || 0),
+    wiring: h.wiring && typeof h.wiring === "object" ? h.wiring : {},
     raw: h,
   };
 }
@@ -177,6 +178,9 @@ export const api = {
   createRoom: (payload) => request("/api/rooms", { method: "POST", body: payload }),
   updateRoom: (id, payload) => request(`/api/rooms/${encodeURIComponent(id)}`, { method: "PUT", body: payload }),
   say: (id, content) => request(`/api/rooms/${encodeURIComponent(id)}/say`, { method: "POST", body: { content }, timeout: 60000 }),
+  abortRoom: (id, roundId) => request(`/api/rooms/${encodeURIComponent(id)}/abort`, {
+    method: "POST", body: { round_id: roundId ?? null }, timeout: 8000,
+  }),
 
   settings: () => request("/api/settings"),
   updateSettings: (payload) => request("/api/settings", { method: "PUT", body: payload }),

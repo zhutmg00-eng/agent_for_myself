@@ -36,8 +36,10 @@ function pickTestBase() {
     const resolved = path.resolve(candidate);
     if (isCDrivePath(resolved)) continue;
     try {
-      fs.mkdirSync(path.join(resolved, "probe"), { recursive: true });
-      fs.rmSync(path.join(resolved, "probe"), { recursive: true, force: true });
+      fs.mkdirSync(resolved, { recursive: true });
+      // Parallel test workers must not create and remove the same probe directory.
+      const probe = fs.mkdtempSync(path.join(resolved, ".probe-"));
+      fs.rmdirSync(probe);
       return resolved;
     } catch {
       /* try next */

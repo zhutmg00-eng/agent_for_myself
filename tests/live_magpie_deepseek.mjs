@@ -138,7 +138,7 @@ describe("Live Magpie Gateway & DeepSeek Integration", () => {
     const bot = createBotRunner({
       engine,
       store,
-      bot: { id: "live_test_agent", persona: "You are a concise test agent. Reply in under 10 words." },
+      bot: { id: "live_test_agent", model: targetModel, system_prompt: "For this probe, reply in under 10 words; do not invoke tools." },
     });
 
     const result = await bot.run({ prompt: "Status check: Confirm you are live via Magpie." });
@@ -166,7 +166,7 @@ describe("Live Magpie Gateway & DeepSeek Integration", () => {
     const bot = createBotRunner({
       engine,
       store,
-      bot: { id: "live_mt_agent", persona: "You are an accurate memory test agent." },
+      bot: { id: "live_mt_agent", model: targetModel, system_prompt: "You are an accurate memory test agent. Do not invoke tools." },
     });
 
     const res1 = await bot.run({ prompt: "The library exhibit has a public shelf label: LANTERN-SHELF-47. Acknowledge briefly." });
@@ -197,6 +197,8 @@ describe("Live Magpie Gateway & DeepSeek Integration", () => {
     const approval = createApproval({ store, now: () => Date.now() });
     const engine = await createEngine({ store, gatewayUrl: GATEWAY_URL });
 
+    await engine.setDefaultModel(targetModel);
+    assert.equal(engine.defaultModel?.id, targetModel);
     const roomId = `room_live_${Date.now()}`;
     const record = {
       room_id: roomId,

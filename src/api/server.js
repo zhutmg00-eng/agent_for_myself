@@ -49,6 +49,7 @@ import {
 import { createLogger, readTail } from "../log.js";
 import { EventBus } from "../events.js";
 import { PerfMonitor } from "../perf_monitor.js";
+import { CONTEXT_EVENT_LIMIT, roomContextReport } from "../rooms/context_monitor.js";
 import { DirectChatManager } from "../dm/manager.js";
 import {
   validateProjectDir,
@@ -2331,7 +2332,7 @@ const WORKBENCH_PRESETS = new Map([
   }],
   ["document", {
     members: ["boss", "writer", "librarian", "reviewer"],
-    topic: "按顺序分派：writer 撰写，librarian 用 room_file_save 保存为 Markdown 并返回 file_id，reviewer 按 file_id 读回复核。尊重用户要求的文件名。",
+    topic: "按顺序分派：writer 撰写，librarian 用 room_file_save 保存为 Markdown 并返回 file_id，reviewer 按 file_id 读回复核。对话资料与交付物只用群文件工具，不为它们扫描项目目录。尊重用户要求的文件名。",
     disabled: ["exec", "file_write"],
   }],
   ["review", {
@@ -3564,6 +3565,14 @@ async function handleApi(app, req, res, url) {
     const body = await readJson(req);
     const result = await createRoom(app, body);
     return sendJson(res, result.status, result.body);
+  }
+
+  const roomContextMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/context$/);
+  if (roomContextMatch && method === "GET") {
+    const roomId = safeDecode(roomContextMatch[1]);
+    if (badPathId(roomId) || !roomExists(app, roomId)) return notFound(res, "room not found");
+    const records = app.store?.listRoomContextEvents?.(roomId, CONTEXT_EVENT_LIMIT + 1) || [];
+    return sendJson(res, 200, roomContextReport(roomId, records));
   }
 
   /* E21 messages */

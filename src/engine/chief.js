@@ -282,7 +282,6 @@ export class ChiefRunner {
           sessionKey: "chief",
           modelId: model.id,
           supportsLongTtl: Boolean(model.compat?.supportsLongCacheRetention),
-          freezeToolCatalog: true,
           tracker: cacheTracker,
           compactor,
           onMetrics: reportCacheMetrics,

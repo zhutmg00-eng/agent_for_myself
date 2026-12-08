@@ -253,7 +253,13 @@ describe("Tool Calling Accuracy — Name & Argument Repair (OpenCode)", () => {
     assert.equal(resolveToolName("list_dir", active).name, "ls");
     assert.equal(resolveToolName("functions.read", active).name, "read");
     assert.equal(resolveToolName("Browser.Open", active).name, "browser_open");
-    assert.equal(resolveToolName("baah", active).name, "bash");
+    assert.equal(resolveToolName("reed", active).name, "read");
+    const shellTypo = resolveToolName("baah", active);
+    assert.equal(shellTypo.repaired, false);
+    assert.equal(shellTypo.suggestion, "bash");
+    const ambiguous = resolveToolName("some.tool", ["some-tool", "some_tool"]);
+    assert.equal(ambiguous.repaired, false);
+    assert.deepEqual(ambiguous.candidates, ["some-tool", "some_tool"]);
     // Unregistered tool must not be blindly repaired to an unrelated tool
     const unknown = resolveToolName("completely_unknown_xyz", active);
     assert.equal(unknown.repaired, false);

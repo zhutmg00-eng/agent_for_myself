@@ -9,6 +9,7 @@
 | `POST /api/workbench/tasks/:id/accept` | 将待验收任务标记为已验收 |
 | `GET /api/workbench/tasks/:id/artifacts/:fileId/download` | 下载任务文件空间中与 `file_id` 对应的原始文件 |
 | `GET /api/rooms`、`GET /api/rooms/:id` | 房间列表与快照，`round_running` 表示读取时是否正在执行回合 |
+| `GET /api/rooms/:id/context` | 当前房间实测请求、缓存、成员上下文、压缩与工具统计；尚未收到数据时返回 `source: unavailable` |
 | `POST /api/rooms` | 建群，支持 `title`、`members`、`owner_id`、`context_policy`、`project_id` |
 | `POST /api/rooms/:id/say` | 发送 `{"content":"…"}`，接受后在后台运行房间回合 |
 | `POST /api/rooms/:id/abort` | 取消活跃回合，可传 `round_id` 以避免停止随后开始的回合，`aborted` 表示请求是否生效 |

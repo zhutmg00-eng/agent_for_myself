@@ -1,7 +1,7 @@
 /**
  * Prompt Cache Optimizer — DeepSeek Harness (`dsh`) + Hermes + Claude Code KV-Cache Engine.
  *
- * Core invariants for >=95%–99%+ KV prefix cache hit rates:
+ * Core invariants for repeatable KV prefix reuse (provider cache hits are measured separately):
  *   1. Strict 2-Zone Request Assembly (`[Immutable Static Prefix] + [Append-Only Tail]`):
  *      - Zone A (Frozen per session): static persona + immutable room/role rules +
  *        canonically sorted `tools[]`. ZERO volatile timestamps, request UUIDs, live
@@ -11,9 +11,8 @@
  *        messages or Zone A.
  *   2. Canonical, Immutable Tool Schemas:
  *      Tool declarations are deterministically sorted by tool name and every JSON
- *      Schema object has recursively sorted keys. Across mode switches (e.g. plan /
- *      read-only / exec), the wire `tools[]` catalog stays byte-identical while
- *      permissions are enforced at runtime + trailing `<system-reminder>`.
+ *      Schema object has recursively sorted keys. Real catalog changes are preserved
+ *      and tracked as cache invalidations rather than silently restoring removed tools.
  *   3. Wire Parity & DeepSeek `reasoning_content` Preservation:
  *      Preserves `reasoning_content` verbatim on assistant tool-call turns, canonically
  *      serializes JSON tool call arguments, and maintains consistent message shapes.
@@ -58,14 +57,9 @@ function sha256Hex(material, len = 16) {
 export function sortKeysDeep(value) {
   if (value === null || value === undefined || typeof value !== "object") return value;
   if (Array.isArray(value)) return value.map((item) => sortKeysDeep(item));
-  const out = {};
-  const keys = Object.keys(value).sort();
-  for (const key of keys) {
-    const v = value[key];
-    if (v === undefined) continue;
-    out[key] = sortKeysDeep(v);
-  }
-  return out;
+  return Object.fromEntries(Object.keys(value).sort()
+    .filter((key) => value[key] !== undefined)
+    .map((key) => [key, sortKeysDeep(value[key])]));
 }
 
 /** Deterministic JSON stringification with recursively sorted object keys. */
@@ -114,7 +108,7 @@ export function canonicalizeTools(tools) {
         cloned.parameters = canonicalizeSchema(cloned.parameters);
       }
     }
-    return { name, index, value: cloned };
+    return { name, index, value: sortKeysDeep(cloned) };
   });
 
   normalized.sort((a, b) => {
@@ -267,6 +261,11 @@ export function appendDeferredReminderToPrompt(userPrompt, entries = [], options
   return `${base}\n\n${reminder}`;
 }
 
+function leadingInstructionCount(messages) {
+  const end = messages.findIndex((msg) => msg?.role !== "system" && msg?.role !== "developer");
+  return end < 0 ? messages.length : end;
+}
+
 /** Extract static system text from either Anthropic (`payload.system`) or OpenAI (`messages[0].role === system|developer`). */
 export function extractSystemFingerprint(payload) {
   if (!payload || typeof payload !== "object") return "";
@@ -278,7 +277,7 @@ export function extractSystemFingerprint(payload) {
   }
   if (typeof payload.instructions === "string") return payload.instructions;
   if (Array.isArray(payload.messages)) {
-    const sys = payload.messages.filter((m) => m && (m.role === "system" || m.role === "developer"));
+    const sys = payload.messages.slice(0, leadingInstructionCount(payload.messages));
     if (sys.length) {
       return sys
         .map((m) => {
@@ -331,7 +330,8 @@ export function buildStablePromptCacheKey({ sessionKey = "default", modelId = ""
     .pop()
     .replace(/[^a-zA-Z0-9_.-]/g, "_")
     .slice(0, 16);
-  const cleanHash = String(prefixHash || "").replace(/[^a-fA-F0-9]/g, "").slice(0, 12);
+  // Include full session/model identities in the hash, including suffixes missing from the readable label.
+  const cleanHash = sha256Hex(stableStringify([sessionKey, modelId, prefixHash]), 16);
   const parts = ["af", cleanSession, cleanModel, cleanHash].filter(Boolean);
   return parts.join(":").slice(0, 64);
 }
@@ -475,6 +475,7 @@ export function extractUsageCacheStats(usage = {}, { hitPriceRatio = DEFAULT_CAC
   if (!usage || typeof usage !== "object") {
     return {
       protocol: "unknown",
+      cacheReported: false,
       inputTokens: 0,
       outputTokens: 0,
       cacheHitTokens: 0,
@@ -492,8 +493,8 @@ export function extractUsageCacheStats(usage = {}, { hitPriceRatio = DEFAULT_CAC
   const cost = nonNegNum(usage.cost?.total ?? usage.cost);
 
   const hasDeepSeekFields =
-    usage.prompt_cache_hit_tokens !== undefined ||
-    usage.prompt_cache_miss_tokens !== undefined;
+    usage.prompt_cache_hit_tokens != null ||
+    usage.prompt_cache_miss_tokens != null;
   const details = usage.prompt_tokens_details && typeof usage.prompt_tokens_details === "object"
     ? usage.prompt_tokens_details
     : null;
@@ -502,8 +503,8 @@ export function extractUsageCacheStats(usage = {}, { hitPriceRatio = DEFAULT_CAC
     details?.cached_tokens !== undefined ||
     usage.cached_tokens !== undefined;
   const hasAnthropicFields =
-    usage.cache_read_input_tokens !== undefined ||
-    usage.cache_creation_input_tokens !== undefined;
+    usage.cache_read_input_tokens != null ||
+    usage.cache_creation_input_tokens != null;
 
   let protocol = "pi";
   let cacheHitTokens = 0;
@@ -514,10 +515,10 @@ export function extractUsageCacheStats(usage = {}, { hitPriceRatio = DEFAULT_CAC
 
   if (hasDeepSeekFields) {
     protocol = "deepseek";
-    cacheHitTokens = nonNegNum(usage.prompt_cache_hit_tokens);
+    cacheHitTokens = nonNegNum(usage.prompt_cache_hit_tokens ?? details?.cached_tokens ?? usage.cached_tokens);
     cacheWriteTokens = nonNegNum(details?.cache_write_tokens ?? usage.cache_write_tokens);
     const rawPrompt = nonNegNum(usage.prompt_tokens);
-    const rawMiss = usage.prompt_cache_miss_tokens !== undefined
+    const rawMiss = usage.prompt_cache_miss_tokens != null
       ? nonNegNum(usage.prompt_cache_miss_tokens)
       : Math.max(0, rawPrompt - cacheHitTokens);
     totalPromptTokens = Math.max(rawPrompt, cacheHitTokens + rawMiss);
@@ -558,8 +559,13 @@ export function extractUsageCacheStats(usage = {}, { hitPriceRatio = DEFAULT_CAC
     ? round1(((cacheHitTokens * (1 - ratio)) / totalPromptTokens) * 100)
     : 0;
 
+  // pi initializes cacheRead/cacheWrite to zero even when the provider omitted telemetry.
+  const cacheReported = hasDeepSeekFields || hasAnthropicFields ||
+    details?.cached_tokens != null || details?.cache_write_tokens != null || usage.cached_tokens != null ||
+    cacheHitTokens > 0 || cacheWriteTokens > 0;
   return {
     protocol,
+    cacheReported,
     inputTokens,
     outputTokens,
     cacheHitTokens,
@@ -602,13 +608,6 @@ function longestCommonPrefixLength(a, b) {
   return i;
 }
 
-function snippetAround(str, offset, radius = 48) {
-  const s = String(str ?? "");
-  const start = Math.max(0, offset - Math.floor(radius / 2));
-  const end = Math.min(s.length, offset + radius);
-  return s.slice(start, end);
-}
-
 /**
  * Serialize a payload into canonical component streams suitable for exact prefix-match
  * simulation & divergence pinpointing (`system`, `tools[]`, `messages[]`).
@@ -622,7 +621,7 @@ export function decomposePayloadForPrefixTracking(payload) {
   // For OpenAI payloads where system messages live inside messages[], exclude leading system/developer
   // from the message stream since systemText already captures Zone A system content.
   const messages = rawMessages
-    .filter((m) => !(m && (m.role === "system" || m.role === "developer")))
+    .slice(leadingInstructionCount(rawMessages))
     .map((m) => stripCacheControl(normalizeWireMessage(m)));
 
   const systemSegment = `SYS:${stableStringify(systemText)}`;
@@ -727,6 +726,7 @@ export class PrefixCacheTracker {
         diagnostic = this._locateBreak(this._prev, cur, turnIndex, simulatedHitChars, isCompactionBoundary);
         if (!isCompactionBoundary) {
           this.unexpectedPrefixBreaks += 1;
+          if (this.diagnostics.length >= 48) this.diagnostics.shift();
           this.diagnostics.push(diagnostic);
           try {
             this.onPrefixBreak?.(diagnostic);
@@ -789,8 +789,6 @@ export class PrefixCacheTracker {
         streamByteOffset,
         reason: "system_prompt_changed",
         intentional: isCompactionBoundary,
-        prevSnippet: snippetAround(prev.systemSegment, localOffset),
-        nextSnippet: snippetAround(cur.systemSegment, localOffset),
       };
     }
 
@@ -814,8 +812,6 @@ export class PrefixCacheTracker {
           streamByteOffset,
           reason,
           intentional: isCompactionBoundary,
-          prevSnippet: snippetAround(a, localOffset),
-          nextSnippet: snippetAround(b, localOffset),
         };
       }
     }
@@ -840,8 +836,6 @@ export class PrefixCacheTracker {
           streamByteOffset,
           reason,
           intentional: isCompactionBoundary,
-          prevSnippet: snippetAround(a, localOffset),
-          nextSnippet: snippetAround(b, localOffset),
         };
       }
     }
@@ -856,8 +850,6 @@ export class PrefixCacheTracker {
       streamByteOffset,
       reason: "prefix_changed",
       intentional: isCompactionBoundary,
-      prevSnippet: snippetAround(prev.serializedStream, streamByteOffset),
-      nextSnippet: snippetAround(cur.serializedStream, streamByteOffset),
     };
   }
 
@@ -1057,7 +1049,6 @@ export class PrefixReusingCompactor {
  *   prevPrefixHash?: string|null,
  *   prevSystemHash?: string|null,
  *   prevToolsHash?: string|null,
- *   frozenTools?: object[]|null,
  *   normalizeMessages?: boolean,
  *   tracker?: PrefixCacheTracker|null,
  * }} [opts]
@@ -1082,10 +1073,8 @@ export function optimizeProviderPayload(payload, opts = {}) {
   let next = { ...payload };
 
   // Assembly Line 2: Canonicalize wire tool declarations for byte-stable prefix.
-  // If a frozen tool catalog is supplied (mode-stable session), keep it byte-identical.
-  if (Array.isArray(opts.frozenTools) && opts.frozenTools.length > 0 && Array.isArray(next.tools)) {
-    next.tools = opts.frozenTools;
-  } else if (Array.isArray(next.tools) && next.tools.length > 0) {
+  // The live request remains authoritative, including intentional tool removal.
+  if (Array.isArray(next.tools) && next.tools.length > 0) {
     next.tools = canonicalizeTools(next.tools);
   }
 
@@ -1155,11 +1144,11 @@ export function optimizeProviderPayload(payload, opts = {}) {
  * live member roster, timestamps) which belong in per-turn user messages so
  * the system prompt prefix never changes across turns.
  */
-export function buildStableRoomAppendix({ roomId = null, roomTitle = "", readOnly = false } = {}) {
+export function buildStableRoomAppendix({ roomId = null, readOnly = false } = {}) {
   const lines = [];
   if (roomId) {
     lines.push("# 当前群聊（静态标识）");
-    lines.push(`- 房间：${roomTitle ? `${roomTitle}（room_id: ${roomId}）` : roomId}`);
+    lines.push(`- room_id: ${roomId}`);
     lines.push("- 群内动态事实（成员、议题、群文件清单、任务分派）均在每轮消息中增量提供，请以最新一轮为准。");
     lines.push("- 你的回复会作为一条群消息发给所有人，不要输出元信息（如「好的，我这就……」）。");
   } else {
@@ -1182,7 +1171,6 @@ export function buildStableRoomAppendix({ roomId = null, roomTitle = "", readOnl
  *   modelId?: string,
  *   retention?: "none"|"short"|"long",
  *   supportsLongTtl?: boolean,
- *   freezeToolCatalog?: boolean,
  *   tracker?: PrefixCacheTracker,
  *   compactor?: PrefixReusingCompactor,
  *   onMetrics?: (info: object) => void,
@@ -1199,7 +1187,6 @@ export function createCacheOptimizerExtension(options = {}) {
   let prevPrefixHash = null;
   let prevSystemHash = null;
   let prevToolsHash = null;
-  let frozenTools = null;
   let requestCount = 0;
   let stableCount = 0;
   let bustCount = 0;
@@ -1214,19 +1201,18 @@ export function createCacheOptimizerExtension(options = {}) {
         log.warn(`[cache-compact] skipped session=${options.sessionKey || "default"} reason=${gate.reason}`);
         return { cancel: true };
       }
+      return undefined;
+    });
+
+    pi.on("session_compact", () => {
       tracker.markCompactionBoundary();
       compactor.recordSuccess({ turnIndex: requestCount });
-      return undefined;
     });
 
     pi.on("before_provider_request", async (event) => {
       if (!event?.payload || typeof event.payload !== "object") return undefined;
 
-      // Freeze tool catalog on Request 1 when freezeToolCatalog is enabled
-      if (options.freezeToolCatalog && !frozenTools && Array.isArray(event.payload.tools) && event.payload.tools.length > 0) {
-        frozenTools = canonicalizeTools(event.payload.tools);
-      }
-
+      // Canonicalize the current provider catalog; never resurrect a hidden or deregistered tool.
       const result = optimizeProviderPayload(event.payload, {
         sessionKey: options.sessionKey,
         modelId: options.modelId,
@@ -1235,7 +1221,6 @@ export function createCacheOptimizerExtension(options = {}) {
         prevPrefixHash,
         prevSystemHash,
         prevToolsHash,
-        frozenTools: options.freezeToolCatalog ? frozenTools : null,
         tracker,
       });
 

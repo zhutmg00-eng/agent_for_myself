@@ -575,6 +575,18 @@ export class Store {
     }));
   }
 
+  listRoomContextEvents(roomId, limit = 1001) {
+    const max = Math.max(1, Math.min(Number(limit) || 1001, 5001));
+    const rows = this.prepare(`SELECT seq, ts, topic, sender, payload, thread_id
+      FROM events WHERE thread_id = ? AND (
+        topic LIKE 'worker.%.request_usage' OR topic LIKE 'worker.%.context_compacted'
+        OR topic LIKE 'worker.%.tool_invoked' OR topic LIKE 'worker.%.tool_result'
+        OR topic LIKE 'worker.%.tool_blocked'
+        OR (topic LIKE 'worker.%.tool_accuracy' AND json_extract(payload, '$.type') = 'loop_prevented'))
+      ORDER BY seq DESC LIMIT ?`).all(`room:${roomId}`, max);
+    return rows.reverse().map((r) => ({ ...r, seq: Number(r.seq), ts: Number(r.ts), payload: parseJson(r.payload, {}) }));
+  }
+
   lastEventSeq() {
     const row = this.prepare("SELECT COALESCE(MAX(seq),0) AS m FROM events").get();
     return Number(row?.m || 0);

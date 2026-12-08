@@ -84,7 +84,8 @@ export class WorkspaceView {
               <button class="task-link" type="button" data-action="attach" title="最多 3 份文本资料，每份 100 KB">${ICONS.paperclip}添加资料</button>
               <input id="task-picker" type="file" multiple accept=".txt,.md,.csv,.json,.yaml,.yml,.log" hidden>
               <span class="task-model" id="task-model"></span>
-              <button class="task-start" id="task-submit" type="submit">开始执行 ${ICONS.arrowRight}</button>
+              <kbd class="task-submit-key" aria-hidden="true">Ctrl ↵</kbd>
+              <button class="task-start" id="task-submit" type="submit" aria-keyshortcuts="Control+Enter Meta+Enter">开始执行 ${ICONS.arrowRight}</button>
             </div>
           </form>
           <p class="task-connect" id="task-connect" hidden><span>模型网关暂不可用。</span><button class="task-link" type="button" data-action="settings">配置模型</button></p>
@@ -272,16 +273,22 @@ export class WorkspaceView {
   }
 
   renderHistory(projectId) {
-    this.root.querySelectorAll("[data-filter]").forEach((button) => {
-      button.setAttribute("aria-pressed", String(button.dataset.filter === this.filter));
-    });
-    const rooms = workspaceTasks(projectId).filter((room) => {
-      if (this.query && !roomTitle(room).toLowerCase().includes(this.query)) return false;
+    const matching = workspaceTasks(projectId).filter((room) =>
+      !this.query || roomTitle(room).toLowerCase().includes(this.query));
+    const buckets = { all: matching, active: [], review: [] };
+    for (const room of matching) {
       const status = taskStatus(room);
-      if (this.filter === "active") return ["running", "queued", "waiting"].includes(status);
-      if (this.filter === "review") return status === "ready";
-      return true;
+      if (["running", "queued", "waiting"].includes(status)) buckets.active.push(room);
+      if (status === "ready") buckets.review.push(room);
+    }
+    const names = { all: "全部", active: "执行中", review: "待验收" };
+    this.root.querySelectorAll("[data-filter]").forEach((button) => {
+      const filter = button.dataset.filter;
+      button.setAttribute("aria-pressed", String(filter === this.filter));
+      const label = `${names[filter]} · ${buckets[filter].length}`;
+      if (button.textContent !== label) button.textContent = label;
     });
+    const rooms = buckets[this.filter];
     const rows = rooms.slice(0, this.limit).map((room) => `<li>
       <button type="button" class="task-history-row" data-task="${escapeAttr(room.room_id)}">
         <span class="task-history-copy"><strong>${escapeHtml(roomTitle(room))}</strong>
@@ -290,7 +297,7 @@ export class WorkspaceView {
       </button></li>`).join("");
     const error = state.roomsError ? '<p class="task-history-empty" role="status">任务列表同步失败，请刷新重试。</p>' : "";
     const empty = this.query || this.filter !== "all"
-      ? "没有符合条件的任务。" : "此项目的任务会显示在这里。";
+      ? "没有符合条件的任务。试试其他筛选或搜索词。" : "这个项目还没有任务。写下目标，发起第一项任务。";
     const markup = error + (rows ? `<ul>${rows}</ul>` : error ? "" : `<p class="task-history-empty">${empty}</p>`) +
       (rooms.length > this.limit ? '<button type="button" class="task-link task-more" data-action="more">显示更多任务</button>' : "");
     if (markup !== this.historyMarkup) {

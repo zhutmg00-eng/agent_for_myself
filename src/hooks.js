@@ -364,11 +364,13 @@ export function createHooksExtension(hooks = null, opts = {}) {
         ? (ev, payload) => pluginManager.runHook(ev, payload)
         : null;
 
-  const block = (toolName, reason, ruleId = null) => {
+  const recordBlocked = (toolName, reason, ruleId = null, toolCallId) => {
     log.warn(`tool_call blocked: ${toolName} — ${reason}`);
     recordViolation({ ts: Date.now(), tool: toolName, reason, rule: ruleId });
     try {
-      opts.onViolation?.({ tool: toolName, reason, rule: ruleId ? { id: ruleId } : null });
+      opts.onViolation?.({ tool: toolName, reason, rule: ruleId ? { id: ruleId } : null,
+        ...(toolCallId ? { tool_call_id: toolCallId } : {}),
+      });
     } catch {
       /* listeners must not break the hook */
     }
@@ -380,6 +382,7 @@ export function createHooksExtension(hooks = null, opts = {}) {
     pi.on("tool_call", async (event, ctx) => {
       const toolName = String(event?.toolName || "");
       const input = event?.input || event?.args || {};
+      const block = (name, reason, rule) => recordBlocked(name, reason, rule, event?.toolCallId);
 
       // 1) 静态策略：hooks.json + 内置 C 盘写入/命令守卫（最高优先级，插件不可绕过）
       let hit;

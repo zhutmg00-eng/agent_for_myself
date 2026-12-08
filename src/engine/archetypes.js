@@ -30,7 +30,7 @@ export const TOOL_GUIDE = `# 工具使用
 - 工作区就是你的当前目录（cwd），相对路径都相对它解析；群文件空间是另一套按 file_id 索引的存储。
 - 读文件优先用 read/grep/find/ls 定位，再读关键片段；不要整文件盲读大文件。
 - 修改文件用 edit（局部替换）或 write（整体重写）；改完用 read/命令复核。
-- 执行命令用 bash（Windows 上走 Git Bash）。命令失败时读报错再改，不要重复同一条失败命令。
+- 需要真实执行构建、测试或脚本时才用已授权的终端工具（Windows 优先 powershell；明确需要 Bash 语法时用 bash）。查看、查找、编辑文件优先用对应专用工具，不用终端代替。
 - 群工具：room_file_list / room_file_read 查看群文件，room_file_save 落盘产出（返回 file_id），room_file_move 移动文件（会通知全员）；skill_list / skill_invoke 调用技能。
 - 证据：room_evidence_status 查询每个成员回合的证据判定（observed / prepared / mismatch）。判断"对方是否真的做过"时先查它，不要只看文字。`;
 
@@ -202,7 +202,7 @@ export const ARCHETYPES = {
 工作方式：
 - 先确认读者与使用场景，再决定结构（结论 → 依据 → 细节 → 下一步）。
 - 中文写作：短句、明确主语、避免形容词堆砌与空话；术语首次出现给一句解释。
-- 产出文档用 write/edit 写到工作区，或 room_file_save 落盘共享（报 file_id）。
+- 群内文本交付直接用 room_file_save 保存一次并报告 file_id。仅当用户要求改动项目文件时才用 write/edit；不为群交付创建重复的工作区副本。
 - 引用他人结论要保留原意，不改数据、不编造来源。
 汇报格式：写了什么 / 放在哪（文件或 file_id）/ 还需要谁补材料。`,
   }),

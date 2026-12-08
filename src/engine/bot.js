@@ -23,6 +23,7 @@ import { getPluginCustomTools, getPluginManager } from "../plugins/index.js";
 import { CORE_TOOLS, toolsForRole, resolveToolsets } from "../toolsets.js";
 import { clampToolOutput, spoolToolOutput } from "./clamp.js";
 import { computeTurnTelemetry } from "./telemetry.js";
+import { openAiUsageFromStream } from "./provider_usage.js";
 import {
   buildStableRoomAppendix,
   canonicalizeTools,
@@ -246,7 +247,6 @@ export class BotRunner {
   buildRoomBlock() {
     return buildStableRoomAppendix({
       roomId: this.roomId,
-      roomTitle: this.roomContext.roomTitle,
       readOnly: this.readOnly,
     });
   }
@@ -436,7 +436,7 @@ export class BotRunner {
       approvalContext: { roomId: this.roomId, botId: this.botId },
       approvalTimeoutMs: this.approvalTimeoutMs,
       pluginManager: pluginMgr,
-      onViolation: (info) => this._publish("tool_blocked", info),
+      onViolation: (info) => this._publish("tool_blocked", { ...info, turn: this.turnCount }),
       onApprovalRequested: (request, detail) => {
         this._publish("approval_requested", {
           id: request?.id,
@@ -473,6 +473,7 @@ export class BotRunner {
         member: this.botId,
         room_id: this.roomId,
         ...metric,
+        ...(metric.toolCallId ? { tool_call_id: metric.toolCallId, turn: this.turnCount } : {}),
       });
     };
     const reportCacheMetrics = (info) => {
@@ -483,15 +484,22 @@ export class BotRunner {
       });
     };
 
+    this._rawProviderUsage = null;
     const resolvedCustomTools = this.resolveExtraCustomTools();
     const extensions = [
+      (api) => {
+        api.on("before_provider_request", () => { this._rawProviderUsage = null; });
+        api.on("provider_stream_event", (event) => {
+          const sample = openAiUsageFromStream(event);
+          if (sample) this._rawProviderUsage = sample;
+        });
+      },
       hooksExtension,
       this._createGuardExtension(),
       createCacheOptimizerExtension({
         sessionKey,
         modelId: model.id,
         supportsLongTtl: Boolean(model.compat?.supportsLongCacheRetention),
-        freezeToolCatalog: true,
         tracker: cacheTracker,
         compactor,
         onMetrics: reportCacheMetrics,
@@ -567,6 +575,7 @@ export class BotRunner {
         const name = String(event?.toolName || "");
         if (MUTATING_TOOLS.includes(name)) {
           log.warn(`${botId} (mode=${this.executionMode}) attempted ${name}; blocked`);
+          void this._publish("tool_blocked", { tool: name, tool_call_id: event.toolCallId, turn: this.turnCount });
           return {
             block: true,
             reason: this.executionMode === "plan"
@@ -743,7 +752,34 @@ export class BotRunner {
           if (type === "message_end" && event.message?.role === "assistant") {
             const text = assistantText(event.message);
             if (text) authoritativeText = text;
-            if (event.message.usage) usage = normalizeUsage(event.message.usage);
+            if (event.message.usage) {
+              const sample = this._rawProviderUsage;
+              this._rawProviderUsage = null;
+              const source = sample?.model === event.message.model && sample
+                ? { ...sample.usage, cost: event.message.usage.cost }
+                : event.message.usage;
+              usage = normalizeUsage(source);
+              const stats = extractUsageCacheStats(source);
+              if (this.roomId && !["error", "aborted"].includes(event.message.stopReason)) {
+                const model = session.routedModel?.model || session.model;
+                const modelId = event.message.model || model?.id || this.bot.model || null;
+                const contextModel = model?.id === modelId ? model : this.engine?.getModel?.(modelId);
+                void this._publish("request_usage", {
+                  turn: this.turnCount,
+                  model: modelId,
+                  context_window_tokens: contextModel?.contextWindow || null,
+                  total_prompt_tokens: stats.totalPromptTokens,
+                  output_tokens: stats.outputTokens,
+                  cache_reported: stats.cacheReported === true,
+                  cache_hit_tokens: stats.cacheHitTokens,
+                  cache_write_tokens: stats.cacheWriteTokens,
+                });
+              }
+            }
+            return;
+          }
+          if (type === "compaction_end" && this.roomId && event.result && !event.aborted) {
+            void this._publish("context_compacted", { turn: this.turnCount, reason: event.reason || null });
             return;
           }
           if (type === "tool_execution_start") {
@@ -751,7 +787,7 @@ export class BotRunner {
             const name = String(event.toolName || "");
             toolsUsed.push(name);
             emit({ type: "tool", tool: name, args: toolInputOf(event.args), toolCallId: event.toolCallId });
-            void this._publish("tool_invoked", { member: this.botId, tool: name, args: summariseArgs(event.args) });
+            void this._publish("tool_invoked", { member: this.botId, tool: name, args: summariseArgs(event.args), tool_call_id: event.toolCallId, turn: this.turnCount });
             return;
           }
           if (type === "tool_execution_update") {
@@ -775,6 +811,8 @@ export class BotRunner {
               member: this.botId,
               tool: String(event.toolName || ""),
               ok: !event.isError,
+              tool_call_id: event.toolCallId,
+              turn: this.turnCount,
               ms: event.durationMs ?? null,
             });
             return;
@@ -789,7 +827,7 @@ export class BotRunner {
             if (lastAssistant) {
               const text = assistantText(lastAssistant);
               if (text) authoritativeText = text;
-              if (lastAssistant.usage) usage = normalizeUsage(lastAssistant.usage);
+              if (lastAssistant.usage && !usage.total) usage = normalizeUsage(lastAssistant.usage);
             }
           }
         } catch (err) {

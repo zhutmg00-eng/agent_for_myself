@@ -143,11 +143,9 @@ export function resolveToolName(rawName, activeToolNames = []) {
 
   // Case-insensitive & delimiter-normalized match (`browser.open` / `browser-open` -> `browser_open`)
   const normalized = stripped.toLowerCase().replace(/[\s.-]+/g, "_");
-  for (const candidate of active) {
-    if (candidate.toLowerCase() === normalized || candidate.toLowerCase().replace(/[\s.-]+/g, "_") === normalized) {
-      return { name: candidate, repaired: true, originalName, strategy: "case_delimiter" };
-    }
-  }
+  const matches = active.filter((candidate) => candidate.toLowerCase().replace(/[\s.-]+/g, "_") === normalized);
+  if (matches.length === 1) return { name: matches[0], repaired: true, originalName, strategy: "case_delimiter" };
+  if (matches.length > 1) return { name: originalName, repaired: false, originalName, strategy: null, candidates: matches.sort() };
 
   // Explicit cross-harness alias map
   const aliased = TOOL_NAME_ALIASES[normalized];
@@ -241,7 +239,7 @@ export function resolveToolName(rawName, activeToolNames = []) {
       tie = true;
     }
   }
-  if (best && !tie && bestDist <= maxDist) {
+  if (best && !tie && bestDist <= maxDist && ["read", "grep", "find", "ls", "room_file_list", "room_file_read"].includes(best)) {
     return { name: best, repaired: true, originalName, strategy: "levenshtein" };
   }
 
@@ -250,7 +248,7 @@ export function resolveToolName(rawName, activeToolNames = []) {
     repaired: false,
     originalName,
     strategy: null,
-    suggestion: best || null,
+    suggestion: !tie && bestDist <= maxDist ? best : null,
   };
 }
 
@@ -2071,13 +2069,16 @@ export function createToolAccuracyExtension(options = {}) {
   };
 
   return (pi) => {
+    // Reset once per user prompt, not once per model/tool round.
+    pi.on("agent_start", () => { loopGuard.reset(); });
+
     pi.on("tool_call", async (event) => {
       const toolName = String(event?.toolName || "");
       const input = event?.input || event?.args || {};
       const verdict = loopGuard.check(toolName, input);
       if (verdict.blocked) {
         log.warn(`[doom-loop] blocked repeated call to ${toolName} (count=${verdict.count})`);
-        report({ type: "loop_prevented", tool: toolName, count: verdict.count });
+        report({ type: "loop_prevented", tool: toolName, count: verdict.count, toolCallId: event.toolCallId });
         return { block: true, reason: verdict.reason };
       }
       return undefined;

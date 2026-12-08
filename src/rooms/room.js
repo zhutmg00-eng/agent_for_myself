@@ -788,6 +788,7 @@ export class Room {
   }
 
   dispose() {
+    if (this.round_running) this.abortRound("Room disposed");
     for (const runner of this._runners.values()) {
       try {
         runner.dispose?.();
@@ -1201,7 +1202,7 @@ export class Room {
         const { promise: hardCutoffPromise, resolve: forceCutoff } = Promise.withResolvers();
         const onDeadline = () => {
           const remaining = approvalDeadline - Date.now();
-          if (!controller.signal.aborted && remaining > 0) {
+          if (remaining > 0) {
             let pending = false;
             try {
               pending = Boolean(this.approval?.pending?.({ roomId: this.room_id, botId: nextId, limit: 1 })?.length);
@@ -1214,28 +1215,30 @@ export class Room {
               const delay = pending ? APPROVAL_POLL_MS : timeoutMs;
               waitedForApproval = pending;
               timer = setTimeout(onDeadline, Math.min(remaining, delay));
-              timer.unref?.();
               return;
             }
           }
-          timedOut = !controller.signal.aborted;
-          const reason = `Watchdog timeout after ${timeoutMs}ms`;
-          if (timedOut) controller.abort(new Error(reason));
+          timedOut = true;
+          controller.abort(new Error(`Watchdog timeout after ${timeoutMs}ms`));
+        };
+        const onAbort = () => {
+          clearTimeout(timer);
           hardTimer = setTimeout(() => {
             forceCutoff({
               __hardCutoff: true,
               text: "",
-              error: timedOut ? reason : (controller.signal.reason?.message || "Turn aborted"),
+              error: controller.signal.reason?.message || "Turn aborted",
               ms: Date.now() - turnStartMs,
               usage: null,
               aborted: true,
               timedOut,
             });
           }, graceMs);
-          hardTimer.unref?.();
         };
+        controller.signal.addEventListener("abort", onAbort, { once: true });
+        // Keep the deadlines referenced while the turn owns them. An unresolved
+        // runner promise alone cannot keep a headless Node process alive.
         timer = setTimeout(onDeadline, timeoutMs);
-        timer.unref?.();
 
         let result = { text: "", error: null, ms: 0, usage: null };
         try {
@@ -1257,6 +1260,7 @@ export class Room {
             timedOut,
           };
         } finally {
+          controller.signal.removeEventListener("abort", onAbort);
           if (timer) clearTimeout(timer);
           if (hardTimer) clearTimeout(hardTimer);
           if (this._activeTurnController === controller) {

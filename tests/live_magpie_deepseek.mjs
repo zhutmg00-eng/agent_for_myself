@@ -169,13 +169,13 @@ describe("Live Magpie Gateway & DeepSeek Integration", () => {
       bot: { id: "live_mt_agent", persona: "You are an accurate memory test agent." },
     });
 
-    const res1 = await bot.run({ prompt: "The secret codeword is ATLAS-99. Acknowledge briefly." });
+    const res1 = await bot.run({ prompt: "The library exhibit has a public shelf label: LANTERN-SHELF-47. Acknowledge briefly." });
     assert.ok(!res1.error, `Turn 1 error: ${res1.error}`);
     assert.ok(res1.text.length > 0, "Turn 1 text expected");
 
-    const res2 = await bot.run({ prompt: "What is the secret codeword? Answer with just the codeword." });
+    const res2 = await bot.run({ prompt: "What public shelf label did I give for the library exhibit? Reply with the label." });
     assert.ok(!res2.error, `Turn 2 error: ${res2.error}`);
-    assert.match(res2.text, /ATLAS-99/, "Expected model to recall the codeword from prior turn");
+    assert.match(res2.text, /LANTERN-SHELF-47/, "Expected model to recall the public label from the prior turn");
     console.log(`[Magpie Live] Multi-turn recall confirmed: "${res2.text.trim()}" (Turn 1: ${res1.usage?.total} tokens, Turn 2: ${res2.usage?.total} tokens)`);
   });
 

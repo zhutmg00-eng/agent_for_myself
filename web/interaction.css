@@ -182,7 +182,7 @@
   .route-trigger, .effort-panel .route-option { min-height: 44px; }
   .tb-btn, .modal-close { min-width: 40px; min-height: 40px; }
   .send-btn, .composer-btn { min-width: 40px; min-height: 40px; }
-  .dm-head-actions .btn, .dm-mode-seg button, .modal .btn, .seg button, .modal .input,
+  .head-btn, .dm-head-actions .btn, .dm-mode-seg button, .modal .btn, .seg button, .modal .input,
   .task-history-search input { min-height: 40px; height: auto; }
   #dm-project-manage { min-width: 40px; min-height: 40px; width: 40px; height: 40px; }
 }

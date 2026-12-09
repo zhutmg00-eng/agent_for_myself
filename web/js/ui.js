@@ -99,9 +99,13 @@ export function trapDialogTab(event, surface) {
 }
 
 export function openModal(html, options = {}) {
-  closeModal();
+  closeModal({ immediate: true });
   const parentDialog = $("dialog[open]");
   const root = parentDialog || $("#modal-root");
+  for (const stale of $$(".modal-backdrop[inert]", root)) stale.remove();
+  if (root !== $("#modal-root")) {
+    for (const stale of $$(".modal-backdrop[inert]", $("#modal-root") || document)) stale.remove();
+  }
   const opener = document.activeElement;
   const isolated = (parentDialog ? Array.from(parentDialog.children) : [$("#app"), ...$$(".settings-backdrop")])
     .filter((element) => element && !element.inert);
@@ -137,15 +141,20 @@ export function openModal(html, options = {}) {
   return { backdrop, close: closeModal };
 }
 
-export function closeModal() {
+export function closeModal({ immediate = false } = {}) {
   if (!activeModal) return;
   const { backdrop, onKey, onClose, isolated, opener } = activeModal;
   activeModal = null;
   if (onKey) document.removeEventListener("keydown", onKey);
   backdrop.inert = true;
-  backdrop.style.animation = "fade-in .12s reverse";
   backdrop.style.pointerEvents = "none";
-  setTimeout(() => backdrop.remove(), 120);
+  const reduced = Boolean(immediate || window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+  if (reduced) {
+    backdrop.remove();
+  } else {
+    backdrop.style.animation = "fade-in .12s reverse";
+    setTimeout(() => backdrop.remove(), 120);
+  }
   for (const element of isolated) element.inert = false;
   if (opener?.isConnected) opener.focus({ preventScroll: true });
   if (onClose) onClose();

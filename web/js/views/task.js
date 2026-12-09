@@ -235,6 +235,14 @@ export class TaskView {
       this.panelMarkup = content;
       this.panel.innerHTML = content;
       if (sameTab) this.panel.querySelector(".task-detail-scroll").scrollTop = scroll;
+      const latest = messages.findLast(entry => entry.type === "assign");
+      if (tab === "progress" && latest?.live && latest.id !== this.lastHandoff) {
+        this.lastHandoff = latest.id;
+        if (!matchMedia("(prefers-reduced-motion: reduce)").matches && (!this.narrow.matches || expanded)) {
+          const arrow = this.panel.querySelector(`[data-handoff="${CSS.escape(latest.id)}"] .handoff-connector`);
+          arrow?.animate([{ scale: "0 1" }, { scale: "1 1" }], { duration: 260, easing: "ease-out" });
+        }
+      }
       if (focus) this.panel.querySelector(`[data-task-tab="${focus}"]`)?.focus({ preventScroll: true });
     }
   }
@@ -289,8 +297,13 @@ export class TaskView {
       const replied = replies.has(step.member);
       const progress = active ? "执行中" : replied ? "已回复" : isLast && running ? "待执行" : "未记录回复";
       const profile = profileFor(step.member, state.botsById[step.member]);
-      steps.push(`<li class="${active ? "is-active" : replied ? "is-done" : ""}">
-        <div class="task-step-head">${avatar(step.member, 24)}<strong>${escapeHtml(profile.name)}</strong><span>${progress}</span></div>
+      const sender = step.from && room.members.includes(step.from) && step.from !== step.member
+        ? profileFor(step.from, state.botsById[step.from]).name : null;
+      const route = sender
+        ? `<span class="handoff-sender">${escapeHtml(sender)}</span><span class="task-sr-only">分派给</span><span class="handoff-connector" aria-hidden="true"></span>`
+        : '<span class="handoff-unattributed">未记录发起人</span>';
+      steps.push(`<li data-handoff="${escapeAttr(step.id || "")}" class="${active ? "is-active" : replied ? "is-done" : ""}">
+        <div class="task-step-head"><span class="handoff-route">${route}<strong>${escapeHtml(profile.name)}</strong></span><span class="handoff-state">${progress}</span></div>
         <p>${escapeHtml(step.task)}</p></li>`);
       assigned.add(step.member);
       replies.delete(step.member);

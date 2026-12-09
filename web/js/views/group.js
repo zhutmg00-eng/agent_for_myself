@@ -943,7 +943,7 @@ export class GroupView {
       } else if (item.type === "assign") {
         const rows = [item];
         while (list[i + 1]?.type === "assign") rows.push(list[++i]);
-        entries.push({ key: `assign_${rows[0].id || rows[0].messageSeq || i}`, sig: rows.map((r) => `${r.member}:${r.task}`).join("|"), html: this.assignHTML(rows, room) });
+        entries.push({ key: `assign_${rows[0].id || rows[0].messageSeq || i}`, sig: rows.map((r) => `${r.from || ""}:${r.member}:${r.task}`).join("|"), html: this.assignHTML(rows, room) });
       } else if (item.type === "file") {
         const rows = [item];
         while (list[i + 1]?.type === "file") rows.push(list[++i]);
@@ -1223,19 +1223,17 @@ export class GroupView {
   }
 
   assignHTML(rows, room) {
-    const ownerIdn = memberIdentity(room.owner_id);
     return `<div class="plan-card msg-card">
       <div class="msg-card-head">
         <span class="kicker">任务分派</span>
         <span class="spacer"></span>
-        <span class="tag">${escapeHtml(ownerIdn.name)} 分派</span>
       </div>
       <div class="msg-card-body">
         ${rows.map((r) => {
           const idn = memberIdentity(r.member);
           const meta = this.task ? "" : [idn.role, idn.badge, idn.tagline, "已进入本轮发言队列"].filter(Boolean).join(" · ");
           return `<div class="assign-row">
-            <div class="assign-who">${avatar(r.member, 26)}<span>${escapeHtml(idn.name)}</span></div>
+            <div class="assign-who">${avatar(r.member, 26)}<span>${r.from && room.members.includes(r.from) && r.from !== r.member ? `${escapeHtml(memberIdentity(r.from).name)} → ` : ""}${escapeHtml(idn.name)}</span></div>
             <div class="assign-text">${escapeHtml(r.task || "")}${meta ? `<small>${escapeHtml(meta)}</small>` : ""}</div>
           </div>`;
         }).join("")}

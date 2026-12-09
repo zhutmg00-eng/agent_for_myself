@@ -103,6 +103,7 @@ function adminTools({ room, botId }) {
             id: params.task_id ? String(params.task_id).trim() : null,
             writeScope,
             dependsOn,
+            assignedBy: botId,
           });
           const suffix = [
             `task_id=${res.task_id}`,

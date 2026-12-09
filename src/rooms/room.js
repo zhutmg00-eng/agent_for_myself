@@ -507,7 +507,7 @@ export class Room {
    * Hermes/omh 的纪律是「写域重叠且无依赖 → 硬报错」；这里在**分派时**就拒绝，让群主在
    * 工具结果里看到原因并改成分步（给 later 任务加 depends_on），而不是等冲突发生。
    */
-  async assignTask(botId, task, { id = null, writeScope = [], dependsOn = [] } = {}) {
+  async assignTask(botId, task, { id = null, writeScope = [], dependsOn = [], assignedBy = null } = {}) {
     const member = String(botId);
     if (!this.members.includes(member)) throw new Error(`成员不在群里：${member}`);
     const unit = {
@@ -530,6 +530,7 @@ export class Room {
     this.pending_assignments[member].push(String(task));
     await this.emit("task_assigned", {
       member,
+      ...(assignedBy && this.members.includes(assignedBy) ? { assigned_by: assignedBy } : {}),
       task: truncate(String(task), 400),
       task_id: unit.id,
       write_scope: [...unit.write_scope],

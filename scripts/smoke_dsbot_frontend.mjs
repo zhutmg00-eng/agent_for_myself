@@ -16,6 +16,7 @@ try {
     await server.app.rooms.create({ workbench_id: room, title: name, owner_id: "boss", members: ["boss","reviewer"], project_id: "default-workspace", settings: { workbench: { state: status, preset } } });
   }
   await server.app.events.publish({ topic: "room." + id + ".task_assigned", thread_id: "room:" + id, payload: { assigned_by: "boss", member: "reviewer", task: "核对版本与交付清单" } });
+  await server.app.events.publish({ topic: "room." + id + ".task_assigned", thread_id: "room:" + id, payload: { member: "reviewer", task: "历史分派未附发起人" } });
   browser = await chromium.launch({ channel: "msedge", headless: true });
   for (const [width,height,theme] of [[1440,900,"light"],[1440,900,"dark"],[760,850,"light"],[390,844,"light"],[320,740,"dark"]]) {
     const page = await browser.newPage({ viewport: { width,height }, reducedMotion: width === 320 ? "reduce" : "no-preference", hasTouch: width <= 390 });
@@ -55,6 +56,23 @@ try {
     await composer.locator("[data-starter='0']").click();
     assert.equal(await prompt.inputValue(),filled);
     assert.match(await page.locator("#task-template-feedback").textContent(),/已在草稿中/);
+    if (width === 1440 && theme === "light") {
+      await composer.locator("#task-picker").setInputFiles({name:"交接.txt",mimeType:"text/plain",buffer:Buffer.from("待复核的材料")});
+      await composer.getByText("交接.txt",{exact:true}).waitFor();
+      let locked;
+      const check = new Promise(resolve => { locked = resolve; });
+      await page.route("**/api/workbench/tasks",async route => {
+        await check;
+        await route.fulfill({status:503,json:{error:"试用：提交暂不可用"}});
+      });
+      try {
+        await prompt.press("Control+Enter");
+        await composer.getByRole("button",{name:"正在提交"}).waitFor();
+      } finally { locked(); }
+      await composer.getByRole("alert").filter({hasText:"提交暂不可用"}).waitFor();
+      assert.equal(await prompt.inputValue(),filled);
+      assert.ok(await composer.getByText("交接.txt",{exact:true}).isVisible());
+    }
     await shot("composer");
     await page.keyboard.press("Escape");
     await composer.waitFor({state:"hidden"});
@@ -65,7 +83,28 @@ try {
     assert.equal(await home.locator("[data-filter=review]").getAttribute("aria-pressed"),"true");
     await home.locator("[data-task]").filter({hasText:title}).click();
     await page.getByRole("heading",{name:title,exact:true}).waitFor();
+    const details = page.locator(".task-panel-toggle");
+    if (width <= 1090) await details.click();
+    const panel = page.locator("#task-detail-panel");
+    const known = panel.locator(".task-steps li").filter({hasText:"核对版本与交付清单"});
+    const legacy = panel.locator(".task-steps li").filter({hasText:"历史分派未附发起人"});
+    await known.waitFor();
+    assert.match(await known.textContent(), /老板.*分派给.*审查员/s);
+    assert.equal(await legacy.locator(".handoff-connector").count(),0);
+    assert.match(await legacy.textContent(), /未记录发起人/);
+    if (width === 1440 && theme === "light") {
+      await server.app.events.publish({ topic: "room." + id + ".task_assigned", thread_id: "room:" + id, payload: { assigned_by: "boss", member: "reviewer", task: "核对试用包摘要" } });
+      await panel.locator(".task-steps li").filter({hasText:"核对试用包摘要"}).waitFor();
+    }
+    await panel.evaluate(el => Promise.allSettled(el.getAnimations({subtree:true}).map(x=>x.finished)));
     await shot("detail");
+    await panel.locator("[data-task-tab=files]").click();
+    assert.equal(await panel.locator("[data-task-tab=files]").getAttribute("aria-pressed"),"true");
+    if (width <= 1090) {
+      await page.keyboard.press("Escape");
+      assert.equal(await details.getAttribute("aria-expanded"),"false");
+      assert.equal(await details.evaluate(el => el === document.activeElement),true);
+    }
     assert.deepEqual(errors,[]);
     await page.close();
     console.log("PASS", width, height, theme);

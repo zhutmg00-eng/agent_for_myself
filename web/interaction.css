@@ -100,3 +100,34 @@
   .task-work .task-start:active:not(:disabled) { scale: .97; transition-duration: 65ms; }
 }
 @keyframes work-surface-in { from { translate: 0 6px; } }
+
+/* A recorded handoff keeps the people and the actual instruction together. */
+.task-detail-tabs { gap: 4px; padding: 6px 8px; }
+.task-detail-tabs button { border-radius: 10px; border: 1px solid transparent; padding-inline: 11px; margin: 0; }
+.task-detail-tabs button[aria-pressed="true"] { border-color: var(--data-border); background: var(--data-soft); }
+.task-detail-header .task-start, .task-detail-header .task-panel-toggle { border-radius: 12px; }
+.task-detail-panel .task-steps { display: grid; gap: 8px; }
+.task-detail-panel .task-steps li {
+  border: 1px solid var(--line); padding: 10px; border-radius: 14px; background: var(--surface);
+}
+.task-detail-panel .task-steps li::before { display: none; }
+.handoff-route { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: 6px; }
+.handoff-sender { color: var(--text-2); }
+.handoff-unattributed { font-size: 12px; color: var(--text-3); }
+.handoff-state { flex-shrink: 0; margin-inline-start: auto; }
+.handoff-connector {
+  position: relative; width: 20px; height: 8px; color: var(--data);
+  background: linear-gradient(currentColor,currentColor) left center / 100% 1px no-repeat;
+}
+.handoff-connector::after {
+  content: ""; position: absolute; inset: 1px 1px auto auto; width: 5px; height: 5px;
+  border-top: 1px solid; border-right: 1px solid; transform: rotate(45deg);
+}
+@media (prefers-reduced-motion: no-preference) and (max-width: 1090px) {
+  .task-detail-panel.is-expanded { animation: work-inspector-in 200ms cubic-bezier(.2,.8,.2,1) both; }
+}
+@keyframes work-inspector-in { from { translate: 24px 0; } }
+
+@media (max-width: 600px) {
+  .task-layout .task-detail-panel.is-expanded { width: 100%; }
+}

@@ -737,6 +737,7 @@ function mapRoomEvents(events) {
       items.push({
         ...base, type: "assign",
         member: String(p.member || p.bot_id || p.assignee),
+        from: typeof p.assigned_by === "string" ? p.assigned_by : null,
         task: String(p.task || p.instruction || ""),
       });
     } else if (kind === "file_saved" && (p.file_id || p.fileId)) {
@@ -1333,7 +1334,8 @@ export function applyEvent(evt) {
           const member = payload?.member || payload?.bot_id || payload?.assignee;
           if (!member) break;
           changed = appendRoomEvent(roomId, {
-            id: uid("a"), type: "assign", member: String(member),
+            id: uid("a"), type: "assign", member: String(member), live: true,
+            from: typeof payload?.assigned_by === "string" ? payload.assigned_by : null,
             task: String(payload?.task || payload?.instruction || ""),
             ts: new Date().toISOString(),
           }) || changed;

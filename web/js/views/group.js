@@ -405,6 +405,7 @@ export class GroupView {
     });
 
     input.addEventListener("keydown", (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (this.handleMentionKey(ev)) return;
       if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
         ev.preventDefault();
@@ -1232,10 +1233,10 @@ export class GroupView {
       <div class="msg-card-body">
         ${rows.map((r) => {
           const idn = memberIdentity(r.member);
-          const meta = [idn.role, idn.badge, idn.tagline].filter(Boolean).join(" · ");
+          const meta = this.task ? "" : [idn.role, idn.badge, idn.tagline, "已进入本轮发言队列"].filter(Boolean).join(" · ");
           return `<div class="assign-row">
             <div class="assign-who">${avatar(r.member, 26)}<span>${escapeHtml(idn.name)}</span></div>
-            <div class="assign-text">${escapeHtml(r.task || "")}<small>${escapeHtml(meta)} · 已进入本轮发言队列</small></div>
+            <div class="assign-text">${escapeHtml(r.task || "")}${meta ? `<small>${escapeHtml(meta)}</small>` : ""}</div>
           </div>`;
         }).join("")}
       </div>
@@ -1926,14 +1927,14 @@ export function openGroupEditor(roomId, rerender) {
 export async function openFilePreview(roomId, fileId, path) {
   if (!fileId) return;
   openModal(`
-    <div class="modal preview-modal" role="dialog" aria-modal="true">
+    <div class="modal preview-modal" role="dialog" aria-modal="true" aria-labelledby="preview-title">
       <div class="modal-head">
         <div style="min-width:0">
-          <h2 style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(fileName(path))}</h2>
+          <h2 id="preview-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(fileName(path))}</h2>
           <p>${escapeHtml(fileId)} · 群文件空间</p>
         </div>
         <span class="spacer"></span>
-        <button class="modal-close" data-close>${ICONS.close}</button>
+        <button class="modal-close" data-close aria-label="关闭预览">${ICONS.close}</button>
       </div>
       <div class="preview-meta" id="preview-meta"></div>
       <div class="preview-body" id="preview-body">正在读取…</div>

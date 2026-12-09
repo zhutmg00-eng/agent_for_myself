@@ -12,6 +12,7 @@ import {
 import { avatar, userAvatar, profileFor, escapeHtml, brandMarkSvg } from "../avatars.js";
 import {
   ICONS, $, $$, toast, formatTokens, escapeAttr, pickAvatarFile, fileToAvatarDataUrl, relTime, formatTime, debounce,
+  closeModal, trapDialogTab,
 } from "../ui.js";
 import {
   groupModels, formatModelShort, buildModelSelectOptionsHTML, promptCustomModel, CUSTOM_MODEL_VALUE,
@@ -56,6 +57,7 @@ const PROPOSAL_FILTERS = [
 ];
 
 let escHandler = null;
+let settingsOpener = null;
 let modelFilterQuery = "";
 let memoryViewState = { loaded: false, loading: false, query: "", entries: [], stats: null, results: null, error: "" };
 let extState = {
@@ -102,6 +104,7 @@ function loadPerfChartsModule() {
 }
 
 export function openSettings(opts = {}) {
+  closeModal();
   closeSettings();
   let rawTab = opts.tab || "general";
   if (rawTab === "capabilities" || rawTab === "proposals" || rawTab === "mcp" || rawTab === "plugins" || rawTab === "extensions") rawTab = "skills";
@@ -109,6 +112,7 @@ export function openSettings(opts = {}) {
   if (rawTab === "performance") rawTab = "perf";
   let tab = rawTab;
   let selectedBot = opts.botId || "ChiefRouter";
+  let approvalRoomId = opts.roomId || null;
 
   const backdrop = document.createElement("div");
   backdrop.className = "modal-backdrop settings-backdrop";
@@ -116,21 +120,28 @@ export function openSettings(opts = {}) {
   const modalRoot = document.querySelector("#modal-root") || document.body;
   modalRoot.appendChild(backdrop);
   const shell = backdrop.querySelector(".settings-modal");
+  const app = document.getElementById("app");
+  settingsOpener = { app, element: document.activeElement, appWasInert: app?.inert };
+  if (app) app.inert = true;
 
   const close = () => {
+    if (backdrop.inert) return;
     stopPerfMonitor();
     state.skillProposals.open = false;
     if (escHandler) document.removeEventListener("keydown", escHandler);
     escHandler = null;
+    backdrop.inert = true;
     backdrop.style.pointerEvents = "none";
     backdrop.style.animation = "fade-in .12s reverse";
     setTimeout(() => backdrop.remove(), 120);
+    restoreSettingsFocus();
   };
   escHandler = (ev) => {
+    if (backdrop.inert) return;
     if (ev.key === "Escape") {
-      if (document.querySelector(".modal-backdrop:not(.settings-backdrop)")) return;
+      if (document.querySelector(".modal-backdrop:not(.settings-backdrop, [inert])")) return;
       close();
-    }
+    } else trapDialogTab(ev, shell);
   };
   document.addEventListener("keydown", escHandler);
   backdrop.addEventListener("mousedown", (ev) => { if (ev.target === backdrop) close(); });
@@ -205,9 +216,14 @@ export function openSettings(opts = {}) {
 
   let connectionNotice = null;
   const render = () => {
+    if (backdrop.inert) return;
     stopPerfMonitor();
     state.skillProposals.open = tab === "skills";
-    const content = contentFor(tab, selectedBot, { close, rerender: render, setTab: (t) => { tab = t; render(); }, setBot: (id) => { selectedBot = id; render(); } });
+    const focused = document.activeElement;
+    const hadFocus = focused && shell.contains(focused);
+    const activeTab = hadFocus ? focused.dataset.tab : null;
+    const restoreFocus = !shell.childElementCount || hadFocus;
+    const content = contentFor(tab, selectedBot, { close, approvalRoomId, rerender: render, setTab: (t) => { tab = t; render(); }, setBot: (id) => { selectedBot = id; render(); } });
     const pending = pendingApprovalCount();
     const proposed = Number(state.skillProposals?.report?.proposed || 0);
     const badgeFor = (n) => {
@@ -226,7 +242,14 @@ export function openSettings(opts = {}) {
       </section>`;
     $$("[data-tab]", shell).forEach((btn) => btn.addEventListener("click", () => { tab = btn.dataset.tab; render(); }));
     $("[data-settings-close]", shell)?.addEventListener("click", close);
+    $("[data-appr-show-all]", shell)?.addEventListener("click", () => { approvalRoomId = null; render(); });
     bindContent(shell, { close, rerender: render, connectionNotice, setConnectionNotice: (notice) => { connectionNotice = notice; }, tab, selectedBot, setBot: (id) => { selectedBot = id; render(); }, reloadExtensions: () => ensureExtensions(true) });
+    if (restoreFocus) {
+      const nextFocus = $$("[data-tab]", shell).find((button) => button.dataset.tab === activeTab)
+        || $(".settings-head h2", shell) || $("[data-settings-close]", shell);
+      nextFocus?.setAttribute("tabindex", activeTab ? "0" : "-1");
+      nextFocus?.focus?.({ preventScroll: true });
+    }
     if (tab === "approvals") ensureApprovals();
     if (tab === "skills") {
       ensureProposals();
@@ -242,12 +265,22 @@ export function closeSettings() {
   stopPerfMonitor();
   document.querySelectorAll(".modal-backdrop").forEach((el) => {
     if (el.querySelector(".settings-modal")) {
+      el.inert = true;
       el.style.pointerEvents = "none";
       el.remove();
     }
   });
   if (escHandler) document.removeEventListener("keydown", escHandler);
   escHandler = null;
+  restoreSettingsFocus();
+}
+
+function restoreSettingsFocus() {
+  const opener = settingsOpener;
+  settingsOpener = null;
+  if (opener?.app) opener.app.inert = opener.appWasInert;
+  const target = opener?.element?.isConnected ? opener.element : opener?.app?.querySelector(".task-detail-header h1");
+  target?.focus({ preventScroll: true });
 }
 
 function header(title, sub) {
@@ -257,7 +290,7 @@ function header(title, sub) {
 function contentFor(tab, selectedBot, ctx) {
   if (tab === "general") return generalTab();
   if (tab === "perf") return perfTab();
-  if (tab === "approvals") return approvalsTab();
+  if (tab === "approvals") return approvalsTab(ctx.approvalRoomId);
   if (tab === "skills") return skillsTab();
   if (tab === "memory") return memoryTab();
   if (tab === "usage") return usageTab();
@@ -717,21 +750,32 @@ function perfTab() {
     </div>`;
 }
 
-function approvalsTab() {
+function approvalsTab(roomId) {
   const a = state.approvals || {};
   const mode = a.mode;
   const modeDesc = APPROVAL_MODES.find((m) => m.id === mode)?.desc || "等待读取审批模式";
-  const pending = Array.isArray(a.approvals) ? a.approvals : [];
+  const requests = Array.isArray(a.approvals) ? a.approvals : [];
+  const pending = roomId ? requests.filter((request) => request.room_id === roomId) : requests;
   const audit = Array.isArray(a.audit) ? a.audit : [];
   const stats = a.stats || {};
   const updated = a.at ? `上次刷新 ${relTime(a.at)}` : "尚未刷新";
   const expired = Number(stats.expired || 0);
   return `
-    ${header("审批", "工具调用的裁决、模式与来源留痕")}
+    ${header("权限审批", roomId ? state.roomById[roomId]?.title || "当前任务" : "")}
     <div class="settings-body">
       ${a.error ? `<div class="appr-error">审批端点不可用：${escapeHtml(a.error)}</div>` : ""}
       <div class="settings-section">
-        <h3>审批模式</h3>
+        <div class="approval-section-head">
+          <h3>待处理申请 <span>${pending.length}</span></h3>
+          ${roomId ? '<button type="button" class="btn sm" data-appr-show-all>查看全部申请</button>' : ""}
+          <button type="button" class="btn sm" id="appr-refresh" aria-label="刷新审批">${ICONS.refresh}刷新</button>
+        </div>
+        <div class="set-card" id="appr-pending">
+          ${pending.length ? pending.map(approvalRowHTML).join("") : `<div class="appr-empty">${roomId ? "此任务没有待审批的请求。" : "当前没有待审批的请求。"}</div>`}
+        </div>
+      </div>
+      <details class="settings-section approval-policy">
+        <summary>审批策略</summary>
         <div class="set-card">
           <div class="set-row">
             <div class="set-copy">
@@ -739,7 +783,7 @@ function approvalsTab() {
               <div class="set-desc">${escapeHtml(modeDesc)}</div>
             </div>
             <div class="seg appr-mode" id="appr-mode">
-              ${APPROVAL_MODES.map((m) => `<button type="button" data-mode="${m.id}" class="${m.id === mode ? "is-on" : ""}" title="${escapeAttr(m.desc)}">${m.label}</button>`).join("")}
+              ${APPROVAL_MODES.map((m) => `<button type="button" data-mode="${m.id}" aria-pressed="${m.id === mode}" class="${m.id === mode ? "is-on" : ""}" title="${escapeAttr(m.desc)}">${m.label}</button>`).join("")}
             </div>
           </div>
           <div class="set-row">
@@ -750,18 +794,10 @@ function approvalsTab() {
             <div class="set-value">${Number(stats.pending || 0)} 待裁决 · ${Number(stats.approved || 0)} 已批准 · ${Number(stats.denied || 0)} 已拒绝${expired ? ` · ${expired} 已过期` : ""}</div>
           </div>
           <div class="set-row">
-            <div class="set-copy"><div class="set-name">刷新</div><div class="set-desc">${escapeHtml(updated)}；裁决后自动刷新</div></div>
-            <button class="btn sm" id="appr-refresh">${ICONS.refresh} 刷新</button>
+            <div class="set-copy"><div class="set-desc">${escapeHtml(updated)}；裁决后自动刷新</div></div>
           </div>
         </div>
-      </div>
-
-      <div class="settings-section">
-        <h3>待裁决 · ${pending.length}</h3>
-        <div class="set-card" id="appr-pending">
-          ${pending.length ? pending.map(approvalRowHTML).join("") : `<div class="appr-empty">当前没有待裁决请求</div>`}
-        </div>
-      </div>
+      </details>
 
       <div class="settings-section">
         <h3>最近裁决 · ${audit.length}</h3>
@@ -774,23 +810,19 @@ function approvalsTab() {
 
 function approvalRowHTML(a) {
   const room = a.room_id ? (state.roomById[a.room_id]?.title || a.room_id) : "未绑定群聊";
-  const meta = [
-    `群聊 · ${room}`,
-    a.bot_id ? `成员 ${a.bot_id}` : "未知成员",
-    relTime(a.created_at) || formatTime(a.created_at),
-    expiryText(a.expires_at),
-  ].filter(Boolean).join(" · ");
-  const inputText = summariseApprovalInput(a.input);
+  const member = a.bot_id ? profileFor(a.bot_id, state.botsById[a.bot_id]).name : "未知成员";
+  const meta = [room, member, relTime(a.created_at) || formatTime(a.created_at), expiryText(a.expires_at)].filter(Boolean);
+  const inputText = formatApprovalInput(a.input);
   return `<div class="set-row appr-row" data-appr-id="${escapeAttr(a.id)}" data-approval-scope="once">
     <div class="set-copy">
       <div class="set-name appr-tool">${escapeHtml(a.tool || "未知工具")}</div>
       <div class="set-desc">${escapeHtml(a.reason || "未说明原因")}</div>
-      ${inputText ? `<div class="appr-input" title="${escapeAttr(inputText)}">${escapeHtml(inputText)}</div>` : ""}
-      <div class="appr-meta">${escapeHtml(meta)}</div>
+      <ul class="appr-meta">${meta.map((label) => `<li>${escapeHtml(label)}</li>`).join("")}</ul>
+      ${inputText ? `<details class="approval-input-detail"><summary>查看请求参数</summary><pre>${escapeHtml(inputText)}</pre></details>` : ""}
     </div>
     <div class="appr-actions">
-      <div class="seg appr-scope">
-        ${APPROVAL_SCOPES.map((s) => `<button type="button" data-scope="${s.id}" class="${s.id === "once" ? "is-on" : ""}">${s.label}</button>`).join("")}
+      <div class="seg appr-scope" role="group" aria-label="批准范围">
+        ${APPROVAL_SCOPES.map((s) => `<button type="button" data-scope="${s.id}" aria-pressed="${s.id === "once"}" class="${s.id === "once" ? "is-on" : ""}">${s.label}</button>`).join("")}
       </div>
       <button class="btn sm primary" data-act="allow">批准</button>
       <button class="btn sm danger" data-act="deny">拒绝</button>
@@ -798,11 +830,11 @@ function approvalRowHTML(a) {
   </div>`;
 }
 
-function summariseApprovalInput(input) {
+function formatApprovalInput(input) {
   if (!input || typeof input !== "object") return "";
   let text = "";
-  try { text = Object.keys(input).length ? JSON.stringify(input) : ""; } catch { text = ""; }
-  return text.length > 140 ? `${text.slice(0, 137)}…` : text;
+  try { text = Object.keys(input).length ? JSON.stringify(input, null, 2) : ""; } catch { text = ""; }
+  return text;
 }
 
 function expiryText(expiresAt) {
@@ -1850,7 +1882,10 @@ function bindContent(root, ctx) {
       if (scopeBtn) {
         const row = scopeBtn.closest("[data-appr-id]");
         if (!row) return;
-        $$("[data-scope]", row).forEach((b) => b.classList.toggle("is-on", b === scopeBtn));
+        $$("[data-scope]", row).forEach((b) => {
+          b.classList.toggle("is-on", b === scopeBtn);
+          b.setAttribute("aria-pressed", String(b === scopeBtn));
+        });
         row.dataset.approvalScope = scopeBtn.dataset.scope;
         return;
       }

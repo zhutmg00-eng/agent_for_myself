@@ -12,7 +12,7 @@ export function filterModelGroups(groups, query) {
 
 export function modelPickerMarkup(id) {
   return `<div class="route-picker" id="${id}">
-    <button type="button" class="route-trigger" aria-haspopup="dialog" aria-expanded="false" aria-controls="${id}-panel">
+    <button type="button" class="route-trigger" aria-description="切换模型" aria-haspopup="dialog" aria-expanded="false" aria-controls="${id}-panel">
       <span class="route-trigger-text"><span class="route-trigger-name">选择模型</span><span class="route-trigger-provider" hidden></span></span>
       <span class="route-icon" aria-hidden="true">${ICONS.chevron}</span>
     </button>
@@ -177,7 +177,6 @@ export function mountModelPicker(root, { onChange }) {
       route.textContent = suffix;
       route.hidden = !suffix;
       trigger.setAttribute("title", current?.id || "选择推理模型");
-      trigger.setAttribute("aria-label", current ? `切换模型，当前 ${current.displayName}（${current.id}）` : "选择推理模型");
       if (open) results();
     },
     destroy() { dismiss(); lifetime.abort(); },

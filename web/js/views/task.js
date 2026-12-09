@@ -6,12 +6,16 @@ import { GroupView, openFilePreview } from "./group.js";
 import { taskModeLabel, taskStatus, taskStatusHTML } from "./workspace.js";
 
 function fileRows(roomId, files, downloadable) {
-  return `<ul class="task-artifact-list">${files.map((file) => `<li>
-    <button class="task-artifact" type="button" data-preview="${escapeAttr(file.file_id)}">
-      ${ICONS.file}<span><strong>${escapeHtml(fileName(file.path))}</strong><small>${escapeHtml(file.description || file.path)}</small></span>
-    </button>
-    ${downloadable ? `<a class="task-icon" href="${escapeAttr(api.taskArtifactUrl(roomId, file.file_id))}" download aria-label="下载 ${escapeAttr(fileName(file.path))}" title="下载文件">${ICONS.download}</a>` : ""}
-  </li>`).join("")}</ul>`;
+  return `<ul class="task-artifact-list">${files.map((file) => {
+    const name = fileName(file.path);
+    const description = file.description || file.path;
+    return `<li>
+      <button class="task-artifact" type="button" data-preview="${escapeAttr(file.file_id)}">
+        ${ICONS.file}<span><strong>${escapeHtml(name)}</strong>${description === name ? "" : `<small>${escapeHtml(description)}</small>`}</span>
+      </button>
+      ${downloadable ? `<a class="task-icon" href="${escapeAttr(api.taskArtifactUrl(roomId, file.file_id))}" download aria-label="下载 ${escapeAttr(name)}" title="下载文件">${ICONS.download}</a>` : ""}
+    </li>`;
+  }).join("")}</ul>`;
 }
 
 export class TaskView {
@@ -25,19 +29,35 @@ export class TaskView {
     this.root.innerHTML = `<div class="task-layout">
       <header class="task-detail-header" id="task-detail-header"></header>
       <div class="task-detail-body">
-        <div class="task-conversation" id="task-conversation"></div>
+        <section class="task-log" aria-labelledby="task-log-title">
+          <header class="task-log-head">
+            <h2 id="task-log-title">协作记录</h2>
+            <details class="task-brief" id="task-brief" hidden>
+              <summary>原始任务</summary>
+              <p id="task-brief-text" tabindex="0"></p>
+            </details>
+          </header>
+          <div class="task-conversation" id="task-conversation"></div>
+        </section>
         <aside class="task-detail-panel" id="task-detail-panel" aria-label="任务详情"></aside>
         <button class="task-inspector-scrim" type="button" data-task-action="details" tabindex="-1" aria-hidden="true"></button>
       </div>
     </div>`;
     this.header = this.root.querySelector("#task-detail-header");
     this.panel = this.root.querySelector("#task-detail-panel");
-    this.conversation = new GroupView(this.root.querySelector("#task-conversation"), { task: true });
+    this.log = this.root.querySelector(".task-log");
+    this.brief = this.root.querySelector("#task-brief");
+    this.briefText = this.root.querySelector("#task-brief-text");
+    this.conversationRoot = this.root.querySelector("#task-conversation");
+    this.conversation = new GroupView(this.conversationRoot, { task: true });
     this.conversation.mount(this.roomId);
     this.root.addEventListener("click", this.click);
     document.addEventListener("keydown", this.keydown);
+    this.narrow = window.matchMedia("(max-width: 1090px)");
+    this.narrow.addEventListener("change", this.syncPanel);
     this.unsub = subscribe(() => this.update());
     this.update();
+    this.header.querySelector("h1")?.focus({ preventScroll: true });
     void this.loadRuntime();
     this.runtimeTimer = setInterval(() => {
       const room = state.roomById[this.roomId];
@@ -71,25 +91,32 @@ export class TaskView {
     this.conversation?.destroy();
     this.root.removeEventListener("click", this.click);
     document.removeEventListener("keydown", this.keydown);
+    this.narrow.removeEventListener("change", this.syncPanel);
   }
 
+  syncPanel = () => {
+    if (!this.narrow.matches) this.setPanelOpen(false, { focus: false });
+  };
+
   keydown = (event) => {
-    if (event.key === "Escape" && this.panel.classList.contains("is-expanded") && !document.querySelector(".modal-backdrop")) {
-      const toggle = this.header.querySelector("[data-task-action=details]");
-      if (toggle && toggle.offsetWidth > 0) {
-        this.setPanelOpen(false);
-        toggle.focus();
-      }
+    if (event.key !== "Escape" || document.querySelector(".modal-backdrop:not([inert])")) return;
+    if (this.panel.classList.contains("is-expanded")) {
+      event.preventDefault();
+      this.setPanelOpen(false);
+    } else if (this.brief.open) {
+      event.preventDefault();
+      this.brief.open = false;
+      this.brief.querySelector("summary").focus();
     }
   };
 
-  setPanelOpen(open) {
+  setPanelOpen(open, { focus = true } = {}) {
     this.panel.classList.toggle("is-expanded", open);
-    const toggle = this.header.querySelector("[data-task-action=details]");
-    toggle?.setAttribute("aria-expanded", String(open));
-    if (toggle) toggle.textContent = open ? "关闭详情" : "查看详情";
+    this.log.inert = open;
+    this.update();
+    if (!focus) return;
     if (open) (this.panel.querySelector("[aria-pressed=true]") || this.panel.querySelector("button"))?.focus();
-    else toggle?.focus({ preventScroll: true });
+    else this.header.querySelector("[data-task-action=details]")?.focus({ preventScroll: true });
   }
 
   click = async (event) => {
@@ -107,9 +134,16 @@ export class TaskView {
       const file = (state.files[this.roomId] || []).find((entry) => entry.file_id === preview);
       if (file) openFilePreview(this.roomId, file.file_id, file.path);
       return;
-    } else if (taskAction === "home") return openWorkspace();
-    else if (taskAction === "details") {
-      this.setPanelOpen(!this.panel.classList.contains("is-expanded"));
+    } else if (taskAction === "home") {
+      openWorkspace();
+      const destination = Array.from(this.root.querySelectorAll("[data-task]"))
+        .find((entry) => entry.dataset.task === this.roomId) || this.root.querySelector("[data-action=compose]");
+      destination?.focus();
+      return;
+    } else if (taskAction === "details") {
+      const open = !this.panel.classList.contains("is-expanded");
+      if (open && button.dataset.openTab) this.tab = button.dataset.openTab;
+      this.setPanelOpen(open);
       return;
     } else if (taskAction === "members") {
       state.inspector = { type: "group", id: this.roomId, tab: "members" };
@@ -125,6 +159,7 @@ export class TaskView {
         const room = state.roomById[this.roomId];
         if (room?.settings?.workbench?.state === "ready") room.settings.workbench = reply.settings.workbench;
         emit();
+        toast("已记录验收结果", "success");
       } catch (err) {
         toast(err.message || "无法记录验收结果", "error");
       } finally {
@@ -141,38 +176,54 @@ export class TaskView {
     if (this.runtimeStatus && this.runtimeStatus !== status) void this.loadRuntime();
     this.runtimeStatus = status;
     const project = projectById(room.project_id);
+    const messages = state.messages[this.roomId] || [];
+    const brief = messages.find((entry) => entry.type === "msg" && entry.speaker === "user")?.content || "";
+    this.brief.hidden = !brief;
+    if (this.briefText.textContent !== brief) this.briefText.textContent = brief;
     const expanded = this.panel.classList.contains("is-expanded");
-    const header = `<div>
-        <button class="task-link task-back" type="button" data-task-action="home">返回工作台</button>
-        <h1>${escapeHtml(roomTitle(room))}</h1>
-        <div class="task-detail-meta"><span>${escapeHtml(project?.name || "本地项目")}</span><span>${taskModeLabel(room)}</span>${taskStatusHTML(room)}</div>
-      </div>
-      <div class="task-detail-actions">
-        <button class="task-link task-panel-toggle" type="button" data-task-action="details" aria-controls="task-detail-panel" aria-expanded="${expanded}">${expanded ? "关闭详情" : "查看详情"}</button>
-        ${status === "ready" ? `<button class="task-start task-accept" type="button" data-task-action="accept" ${this.accepting ? "disabled" : ""}>${ICONS.check}标记已验收</button>` : ""}
-      </div>`;
-    if (header !== this.headerMarkup) {
-      this.headerMarkup = header;
-      this.header.innerHTML = header;
-    }
-
     const files = state.files[this.roomId] || [];
     const inputs = files.filter((file) => file.tags?.includes("workbench-input"));
     const outputs = files.filter((file) => !file.tags?.includes("workbench-input"));
     const tab = this.tab || ((status === "ready" || status === "accepted") && outputs.length ? "files" : "progress");
     const approvals = (state.approvals.approvals || []).filter((request) => request.room_id === this.roomId);
+    const detailsLabel = expanded ? "关闭详情" : outputs.length ? `交付物 (${outputs.length})` : "查看详情";
+    const header = `<div class="task-detail-identity">
+        <div class="task-detail-location">
+          <button class="task-link task-back" type="button" data-task-action="home" aria-label="返回工作台">工作台</button>
+          ${ICONS.chevronRight}<span>${escapeHtml(project?.name || "本地项目")}</span>
+        </div>
+        <h1 tabindex="-1">${escapeHtml(roomTitle(room))}</h1>
+        <div class="task-detail-meta">${taskStatusHTML(room)}<span>${taskModeLabel(room)}</span></div>
+      </div>
+      <div class="task-detail-actions">
+        ${approvals.length ? `<button class="task-link task-approval-shortcut" type="button" data-task-action="approvals">${ICONS.bell}待审批 (${approvals.length})</button>` : ""}
+        <button class="task-link task-panel-toggle" type="button" data-task-action="details" data-open-tab="${outputs.length ? "files" : ""}" aria-controls="task-detail-panel" aria-expanded="${expanded}">${detailsLabel}</button>
+        ${status === "ready" ? `<button class="task-start task-accept" type="button" data-task-action="accept" aria-disabled="${Boolean(this.accepting)}">${this.accepting ? "正在记录…" : "标记已验收"}</button>` : ""}
+      </div>`;
+    if (header !== this.headerMarkup) {
+      const previousFocus = this.header.contains(document.activeElement) ? document.activeElement : null;
+      const focusedAction = previousFocus?.dataset.taskAction;
+      this.headerMarkup = header;
+      this.header.innerHTML = header;
+      if (focusedAction) {
+        const nextFocus = this.header.querySelector(`[data-task-action="${focusedAction}"]`)
+          || (this.narrow.matches ? this.header.querySelector("[data-task-action=details]") : this.panel.querySelector("[aria-pressed=true]"));
+        nextFocus?.focus({ preventScroll: true });
+      } else if (previousFocus?.tagName === "H1") this.header.querySelector("h1").focus({ preventScroll: true });
+    }
+
     const issue = room.settings?.workbench?.error;
     const content = `<div class="task-detail-tabs" role="group" aria-label="任务详情视图">
         <button type="button" data-task-tab="progress" aria-pressed="${tab === "progress"}">执行进度</button>
-        <button type="button" data-task-tab="runtime" aria-pressed="${tab === "runtime"}">上下文</button>
         <button type="button" data-task-tab="files" aria-pressed="${tab === "files"}">交付物${outputs.length ? ` (${outputs.length})` : ""}</button>
+        <button type="button" data-task-tab="runtime" aria-pressed="${tab === "runtime"}">运行统计</button>
       </div>
       <div class="task-detail-scroll">
         ${approvals.length ? `<button type="button" class="task-approval-callout" data-task-action="approvals">${ICONS.bell}<span>需要审批 (${approvals.length})</span>${ICONS.chevronRight}</button>` : ""}
         ${issue ? `<p class="task-notice" role="status">${escapeHtml(issue)}。可以补充要求并再次执行。</p>`
           : status === "interrupted" ? '<p class="task-notice">本地服务重启，上一回合中断。可以在下方发送消息继续。</p>' : ""}
         ${tab === "files"
-          ? `<h2>交付物</h2>${outputs.length ? fileRows(this.roomId, outputs, true) : '<p class="task-panel-empty">团队交付的文件会显示在这里。</p>'}
+          ? `<h2>交付物</h2>${outputs.length ? fileRows(this.roomId, outputs, true) : '<p class="task-panel-empty">团队保存的文件会显示在这里。</p>'}
             ${inputs.length ? `<h2>输入资料</h2>${fileRows(this.roomId, inputs, false)}` : ""}`
           : tab === "runtime" ? this.runtimeHTML() : this.progressHTML(room, status)}
       </div>`;
@@ -225,14 +276,27 @@ export class TaskView {
     const activities = state.activity[this.roomId];
     const messages = state.messages[this.roomId] || [];
     const latest = messages.slice(messages.findLastIndex((message) => message.speaker === "user") + 1);
-    const assignments = latest.filter((message) => message.type === "assign");
-    return `<h2>本轮步骤</h2>
-      ${assignments.length ? `<ol class="task-steps">${assignments.map((step) => {
-        const active = activities?.typing.has(step.member);
-        const replied = latest.slice(latest.indexOf(step) + 1).some((message) => message.speaker === step.member);
-        const progress = active ? "执行中" : replied ? "已回复" : ["running", "waiting"].includes(status) ? "待执行" : "待核对";
-        return `<li class="${active ? "is-active" : replied ? "is-done" : ""}"><div><strong>${escapeHtml(profileFor(step.member, state.botsById[step.member]).name)}</strong><span>${progress}</span></div><p>${escapeHtml(step.task)}</p></li>`;
-      }).join("")}</ol>` : `<p class="task-panel-empty">${["queued", "running", "waiting"].includes(status) ? "等待协调员分派步骤。" : "本轮未记录分派步骤。"}</p>`}
+    const steps = [];
+    const assigned = new Set();
+    const replies = new Set();
+    const running = ["queued", "running", "waiting"].includes(status);
+    for (let index = latest.length - 1; index >= 0; index--) {
+      const step = latest[index];
+      if (step.type === "msg" && step.speaker) replies.add(step.speaker);
+      if (step.type !== "assign") continue;
+      const isLast = !assigned.has(step.member);
+      const active = isLast && activities?.typing.has(step.member);
+      const replied = replies.has(step.member);
+      const progress = active ? "执行中" : replied ? "已回复" : isLast && running ? "待执行" : "未记录回复";
+      const profile = profileFor(step.member, state.botsById[step.member]);
+      steps.push(`<li class="${active ? "is-active" : replied ? "is-done" : ""}">
+        <div class="task-step-head">${avatar(step.member, 24)}<strong>${escapeHtml(profile.name)}</strong><span>${progress}</span></div>
+        <p>${escapeHtml(step.task)}</p></li>`);
+      assigned.add(step.member);
+      replies.delete(step.member);
+    }
+    return `<h2>本轮分派</h2>
+      ${steps.length ? `<ol class="task-steps">${steps.reverse().join("")}</ol>` : `<p class="task-panel-empty">${running ? "等待团队开始分派工作。" : "本轮未记录分派步骤。"}</p>`}
       <div class="task-roster-head"><h2>执行团队</h2><button class="task-link" type="button" data-task-action="members">成员与模型</button></div>
       <ul class="task-roster">${room.members.map((id) => {
         const profile = profileFor(id, state.botsById[id]);

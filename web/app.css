@@ -155,7 +155,7 @@ html, body {
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  overflow: hidden;
+  overflow-y: clip;
   user-select: none;
 }
 
@@ -205,11 +205,11 @@ svg {
   display: flex;
   flex-direction: column;
   height: 100vh;
-  width: 100vw;
+  width: 100%;
   background: var(--bg);
 }
 
-.titlebar {
+.app-header {
   height: var(--titlebar-h, 48px);
   flex-shrink: 0;
   display: grid;
@@ -222,7 +222,7 @@ svg {
   z-index: 40;
 }
 
-.titlebar :is(button, a, input, select, textarea, [role="button"]) {
+.app-header :is(button, a, input, select, textarea, [role="button"]) {
   -webkit-app-region: no-drag;
 }
 
@@ -4563,35 +4563,6 @@ svg {
   white-space: nowrap;
 }
 
-.dm-welcome-proj {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  margin-top: 14px;
-  padding: 6px 12px;
-  border-radius: var(--r-sm);
-  border: 1px solid var(--line);
-  background: var(--bg-side);
-  font-size: 12px;
-  color: var(--text-2);
-  max-width: 100%;
-  flex-wrap: wrap;
-  justify-content: center;
-}
-.dm-welcome-proj svg { width: 14px; height: 14px; color: var(--text-2); flex-shrink: 0; }
-.dm-welcome-path {
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--text-3);
-  background: var(--surface-2);
-  padding: 1px 6px;
-  border-radius: var(--r-xs);
-}
-
-.dm-starter-grid {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
 .dm-msg-telemetry {
   font-size: 11px;
   font-family: var(--mono);
@@ -4622,7 +4593,6 @@ svg {
 }
 
 @media (max-width: 820px) {
-  .dm-starter-grid { grid-template-columns: 1fr; }
   .proj-form-grid { grid-template-columns: 1fr; }
   .dm-ctx-path { display: none; }
 }

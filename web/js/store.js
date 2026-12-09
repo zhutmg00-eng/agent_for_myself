@@ -198,18 +198,33 @@ export function sortedRooms(list = state.rooms) {
   return [...list].sort((a, b) => roomTime(b) - roomTime(a));
 }
 
-function setRooms(rawRooms) {
+let roomActivityRevision = 0;
+
+function applyRoomActivitySnapshot(room, activityRevision) {
+  const activity = state.activity[room.room_id] ??= newActivity();
+  if (typeof room.round_running !== "boolean" || (activity.revision || 0) > activityRevision) return;
+  const roundId = room.active_round_id ?? null;
+  if (!room.round_running || activity.roundId !== roundId) {
+    activity.typing.clear();
+    activity.tools.clear();
+    activity.memberStarted.clear();
+  }
+  activity.round = room.round_running;
+  activity.roundId = roundId;
+  if (Object.hasOwn(room, "active_member_id")) {
+    activity.typing.clear();
+    if (room.active_member_id) activity.typing.add(room.active_member_id);
+  }
+}
+
+function setRooms(rawRooms, activityRevision = roomActivityRevision) {
   const rooms = (Array.isArray(rawRooms) ? rawRooms : []).map(normalizeRoom).filter(Boolean);
   state.rooms = sortedRooms(rooms);
   state.roomById = Object.fromEntries(rooms.map((r) => [r.room_id, r]));
   for (const room of rooms) {
     if (!state.messages[room.room_id]) state.messages[room.room_id] = [];
     if (!state.files[room.room_id]) state.files[room.room_id] = [];
-    if (!state.activity[room.room_id]) state.activity[room.room_id] = newActivity();
-    if (typeof room.round_running === "boolean") {
-      state.activity[room.room_id].round = room.round_running;
-      state.activity[room.room_id].roundId = room.active_round_id ?? null;
-    }
+    applyRoomActivitySnapshot(room, activityRevision);
     if (state.unread[room.room_id] == null) state.unread[room.room_id] = 0;
   }
 }
@@ -228,8 +243,9 @@ export async function refreshRooms({ showSkeleton = false } = {}) {
     emit();
   }
   try {
+    const activityRevision = roomActivityRevision;
     const data = await api.rooms();
-    setRooms(data.rooms || (Array.isArray(data) ? data : []));
+    setRooms(data.rooms || (Array.isArray(data) ? data : []), activityRevision);
     state.roomsError = "";
   } catch (err) {
     state.roomsError = err.message || "无法加载群聊";
@@ -767,9 +783,11 @@ function evtList(events) {
 
 export async function loadRoom(roomId) {
   if (!state.roomById[roomId]) {
+    const activityRevision = roomActivityRevision;
     const room = normalizeRoom(await api.room(roomId));
     if (room) {
       state.roomById[roomId] = room;
+      applyRoomActivitySnapshot(room, activityRevision);
       if (!state.rooms.some((r) => r.room_id === roomId)) state.rooms = sortedRooms([...state.rooms, room]);
     }
   }
@@ -946,13 +964,12 @@ export async function createRoom(payload) {
 }
 
 export async function createWorkbenchTask(payload) {
+  const activityRevision = roomActivityRevision;
   const room = normalizeRoom(await api.createWorkbenchTask(payload));
   if (!room) throw new Error("任务服务没有返回有效回执");
   state.roomById[room.room_id] = room;
   state.rooms = sortedRooms([...state.rooms.filter((previous) => previous.room_id !== room.room_id), room]);
-  state.activity[room.room_id] ??= newActivity();
-  state.activity[room.room_id].round = Boolean(room.round_running);
-  state.activity[room.room_id].roundId = room.active_round_id ?? null;
+  applyRoomActivitySnapshot(room, activityRevision);
   return room.room_id;
 }
 
@@ -1273,6 +1290,7 @@ export function applyEvent(evt) {
           break;
         }
         case "round_started": {
+          act.revision = ++roomActivityRevision;
           act.round = true;
           act.roundId = payload?.round_id || null;
           if (payload?.workbench) room.settings = { ...room.settings, workbench: payload.workbench };
@@ -1280,6 +1298,7 @@ export function applyEvent(evt) {
           break;
         }
         case "round_completed": {
+          act.revision = ++roomActivityRevision;
           act.round = false;
           act.roundId = null;
           act.typing.clear();
@@ -1291,6 +1310,7 @@ export function applyEvent(evt) {
           break;
         }
         case "member_started": {
+          act.revision = ++roomActivityRevision;
           if (payload?.member) {
             act.typing.add(payload.member);
             act.memberStarted?.set(String(payload.member), Date.now());
@@ -1300,6 +1320,7 @@ export function applyEvent(evt) {
           break;
         }
         case "member_finished": {
+          act.revision = ++roomActivityRevision;
           if (payload?.member) {
             act.typing.delete(payload.member);
             act.tools.delete(payload.member);

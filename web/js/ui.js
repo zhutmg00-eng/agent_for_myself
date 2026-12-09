@@ -86,32 +86,68 @@ export function toast(message, kind = "info") {
 
 let activeModal = null;
 
+export function trapDialogTab(event, surface) {
+  if (event.key !== "Tab" || !surface) return;
+  const controls = $$("a[href], button, input, select, textarea, summary, [tabindex]", surface)
+    .filter((element) => element.tabIndex >= 0 && !element.matches(":disabled") &&
+      element.getClientRects().length && !element.closest("[inert]"));
+  const focused = document.activeElement;
+  const edge = event.shiftKey ? controls[0] : controls.at(-1);
+  if (focused !== edge && surface.contains(focused)) return;
+  event.preventDefault();
+  (event.shiftKey ? controls.at(-1) : controls[0])?.focus();
+}
+
 export function openModal(html, options = {}) {
   closeModal();
-  const root = $("#modal-root");
+  const parentDialog = $("dialog[open]");
+  const root = parentDialog || $("#modal-root");
+  const opener = document.activeElement;
+  const isolated = (parentDialog ? Array.from(parentDialog.children) : [$("#app"), ...$$(".settings-backdrop")])
+    .filter((element) => element && !element.inert);
   const backdrop = document.createElement("div");
   backdrop.className = "modal-backdrop";
   backdrop.innerHTML = html;
   root.appendChild(backdrop);
-  activeModal = { backdrop, onClose: options.onClose };
+  for (const element of isolated) element.inert = true;
+  activeModal = { backdrop, isolated, opener, onClose: options.onClose };
   backdrop.addEventListener("mousedown", (ev) => {
     if (ev.target === backdrop && options.dismissable !== false) closeModal();
   });
-  const onKey = (ev) => { if (ev.key === "Escape") closeModal(); };
+  const surface = $("[role=dialog]", backdrop) || backdrop.firstElementChild;
+  if (surface && !surface.getAttribute("aria-label") && !surface.getAttribute("aria-labelledby")) {
+    const heading = $("h1, h2, h3", surface)?.textContent.trim();
+    if (heading) surface.setAttribute("aria-label", heading);
+  }
+  const onKey = (ev) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      closeModal();
+    } else trapDialogTab(ev, surface);
+  };
   document.addEventListener("keydown", onKey);
   activeModal.onKey = onKey;
   if (options.onMount) options.onMount(backdrop);
+  const focused = document.activeElement;
+  if (surface && activeModal?.backdrop === backdrop && (!focused || !surface.contains(focused))) {
+    const target = $("[autofocus]", surface) || $("[data-close], .modal-close", surface) || surface;
+    if (target === surface) surface.tabIndex = -1;
+    target.focus?.({ preventScroll: true });
+  }
   return { backdrop, close: closeModal };
 }
 
 export function closeModal() {
   if (!activeModal) return;
-  const { backdrop, onKey, onClose } = activeModal;
+  const { backdrop, onKey, onClose, isolated, opener } = activeModal;
   activeModal = null;
   if (onKey) document.removeEventListener("keydown", onKey);
+  backdrop.inert = true;
   backdrop.style.animation = "fade-in .12s reverse";
   backdrop.style.pointerEvents = "none";
   setTimeout(() => backdrop.remove(), 120);
+  for (const element of isolated) element.inert = false;
+  if (opener?.isConnected) opener.focus({ preventScroll: true });
   if (onClose) onClose();
 }
 

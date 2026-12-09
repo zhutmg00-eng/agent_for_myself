@@ -49,6 +49,8 @@ test("workbench tasks bind a project, persist inputs and outputs, and reopen aft
 
   const roomId = task.room_id;
   await started;
+  const active = await (await request("/api/rooms")).json();
+  assert.equal(active.rooms.find((room) => room.room_id === roomId)?.active_member_id, "boss");
   const duplicate = await request("/api/workbench/tasks", "POST", payload);
   assert.equal(duplicate.status, 200);
   assert.equal((await duplicate.json()).room_id, roomId);
@@ -65,6 +67,7 @@ test("workbench tasks bind a project, persist inputs and outputs, and reopen aft
   finish();
   await room._queue;
   assert.equal(room.settings.workbench.state, "ready");
+  assert.equal(room.snapshot().active_member_id, null);
   const download = await request(`/api/workbench/tasks/${roomId}/artifacts/${output.file_id}/download`);
   assert.equal(download.status, 200);
   assert.equal(download.headers.get("content-type"), "application/octet-stream");

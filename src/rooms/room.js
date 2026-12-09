@@ -304,6 +304,7 @@ export class Room {
     /** @type {string[]} 已回收的小群 id（最近 50 个，持久化到 kv，便于追溯） */
     this.subgroup_history = this._loadSubgroupHistory();
     this._activeTurnController = null;
+    this._activeMemberId = null;
     this._roundAbortController = null;
     this.base_relay_limit = Math.max(6, RELAY_LIMIT_FACTOR * Math.max(1, this.members.length));
     this.max_relay_ceiling = Number(this.settings?.max_relay_ceiling) || 25;
@@ -459,6 +460,7 @@ export class Room {
       status: this.status,
       round_running: this.round_running > 0,
       active_round_id: this.round_running ? this.last_round_id : null,
+      active_member_id: this._activeMemberId,
       relays: this.relays,
       child_rooms: [...(this.child_rooms || [])],
       subgroup_history: [...(this.subgroup_history || [])],
@@ -1204,6 +1206,7 @@ export class Room {
             log.warn("markInjected failed", err?.message || err);
           }
         }
+        this._activeMemberId = nextId;
         await this.emit("member_started", { member: nextId, round_id: roundId });
 
         // --- Watchdog Timeout & AbortSignal (Feature 17) ---
@@ -1284,6 +1287,7 @@ export class Room {
           if (this._activeTurnController === controller) {
             this._activeTurnController = null;
           }
+          this._activeMemberId = null;
         }
 
         const turnDurationMs = result?.ms || (Date.now() - turnStartMs);
@@ -1490,6 +1494,7 @@ export class Room {
       const cancelled = Boolean(this._roundAbortController?.signal.aborted);
       this.round_running = Math.max(0, this.round_running - 1);
       this._activeTurnController = null;
+      this._activeMemberId = null;
       this._roundAbortController = null;
       if (this.settings.workbench) {
         if (cancelled) this.setWorkbenchState("stopped");

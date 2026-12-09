@@ -25,12 +25,12 @@
   gap: 22px 30px;
 }
 .chief-intro { grid-area: intro; }
-.chief-intro h1 { margin: 0 0 10px; font-size: clamp(25px, 4.3cqi, 38px); line-height: 1.24; letter-spacing: -.04em; font-weight: 650; }
+.chief-intro h1 { margin: 0 0 10px; font-size: clamp(26px, 4.1cqi, 37px); line-height: 1.24; letter-spacing: -.032em; font-weight: 650; }
 .chief-intro p { margin: 0; max-width: 56ch; font-size: 14px; line-height: 1.65; color: var(--text-3); }
 .chief-view .composer-wrap { background: transparent; }
 .chief-view.is-start .composer-wrap { grid-area: composer; padding: 0; }
 .chief-view.is-start .composer-inner { max-width: none; }
-.chief-view .composer.floating-dock { box-shadow: none; border: 1px solid var(--line-strong); border-radius: 14px; transition: border-color 160ms ease-out; }
+.chief-view .composer.floating-dock { box-shadow: var(--work-shadow); border: 1px solid var(--line-strong); border-radius: 12px; transition: border-color 160ms ease-out; }
 .chief-view .composer.floating-dock:focus-within { border-color: var(--data); }
 .chief-view.is-start .composer { padding: 13px 14px 11px; }
 .chief-view.is-start .composer textarea { min-height: 68px; }
@@ -57,7 +57,7 @@
 .chief-example svg, .chief-workflow svg { width: 16px; height: 16px; }
 .chief-workflow {
   grid-area: flow; padding: 20px 19px 19px; margin-top: 4px; border-radius: 11px;
-  background: var(--surface-2);
+  background: var(--surface-2); border: 1px solid var(--line); box-shadow: var(--work-shadow);
 }
 .chief-workflow ol { margin: 0; padding: 0; list-style: none; }
 .chief-workflow li { display: grid; grid-template-columns: 17px minmax(0, 1fr); gap: 9px; align-items: start; padding: 11px 0; border-top: 1px solid var(--line); }

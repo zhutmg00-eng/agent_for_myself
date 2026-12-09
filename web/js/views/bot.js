@@ -34,7 +34,7 @@ function startersFor(botId, botName, projectName) {
     ];
   }
   return [
-    { icon: "bolt", title: `直连 ${botName} 执行任务`, body: "跳过群聊路由，1v1 极速响应，直接操作当前项目目录。", prompt: `你好 ${botName}，请先了解当前项目目录的基本情况，准备好接受直接任务。` },
+    { icon: "bolt", title: "了解项目再开始", body: "先熟悉项目目录和主要文件。", prompt: `你好 ${botName}，请先了解当前项目目录的基本情况，准备好接受直接任务。` },
     { icon: "folderOpen", title: "分析当前项目文件", body: `基于 ${projHint} 快速阅读并提炼关键信息。`, prompt: "请浏览当前项目目录的关键文件，给我一份简洁的结构说明。" },
     { icon: "spark", title: "头脑风暴与方案细化", body: "快速迭代需求、拆解步骤并输出可执行清单。", prompt: "我有一个新想法，帮我拆解成最小可落地的 3 个里程碑：" },
   ];
@@ -110,10 +110,9 @@ export class BotView {
         <div class="view-head-main">
           <div class="view-title">
             ${escapeHtml(p.name)}
-            <span class="tag">${escapeHtml(p.role)}</span>
-            <span class="tag accent is-xs">1v1 直连</span>
-            ${bot.can_use_browser ? `<span class="tag green is-xs">Browser</span>` : ""}
-            ${bot.can_use_computer ? `<span class="tag amber is-xs">Computer</span>` : ""}
+            ${p.role === p.name ? "" : `<span class="tag">${escapeHtml(p.role)}</span>`}
+            ${bot.can_use_browser ? '<span class="tag green is-xs">浏览器</span>' : ""}
+            ${bot.can_use_computer ? '<span class="tag amber is-xs">桌面操控</span>' : ""}
           </div>
           <div class="view-sub dm-head-sub">
             <span class="dm-sub-item" title="${escapeAttr(effProj?.root_path || "默认工作区")}">
@@ -124,9 +123,9 @@ export class BotView {
           </div>
         </div>
         <div class="head-actions dm-head-actions">
-          <div class="seg dm-mode-seg" role="tablist" aria-label="视图切换">
-            <button type="button" data-dm-mode="chat" class="${this.mode === "chat" ? "is-on" : ""}" role="tab" aria-selected="${this.mode === "chat" ? "true" : "false"}">${ICONS.messageSquare}<span>私聊对话</span></button>
-            <button type="button" data-dm-mode="profile" class="${this.mode === "profile" ? "is-on" : ""}" role="tab" aria-selected="${this.mode === "profile" ? "true" : "false"}">${ICONS.info}<span>成员档案</span></button>
+          <div class="seg dm-mode-seg" role="group" aria-label="视图切换">
+            <button type="button" data-dm-mode="chat" class="${this.mode === "chat" ? "is-on" : ""}" aria-pressed="${this.mode === "chat"}">${ICONS.messageSquare}<span>私聊对话</span></button>
+            <button type="button" data-dm-mode="profile" class="${this.mode === "profile" ? "is-on" : ""}" aria-pressed="${this.mode === "profile"}">${ICONS.info}<span>成员档案</span></button>
           </div>
           ${this.mode === "chat" && effProj ? `<button class="head-btn" type="button" id="dm-open-files" title="浏览当前绑定项目的文件目录">${ICONS.folderOpen}<span>项目文件</span></button>` : ""}
           ${this.mode === "chat" && msgCount > 0 ? `<button class="head-btn" type="button" id="dm-clear" title="清空与该成员的私聊记录并重置会话">${ICONS.trash}<span>清空</span></button>` : ""}
@@ -138,7 +137,7 @@ export class BotView {
         <div class="dm-ctx-group">
           <span class="dm-ctx-label">${ICONS.folderOpen}<span>项目目录</span></span>
           <select class="dm-ctx-select" id="dm-project-select" aria-label="绑定项目目录">${projOptions}</select>
-          <button class="btn xs ghost" type="button" id="dm-project-manage" title="添加或管理项目目录">${ICONS.plus}</button>
+          <button class="btn xs ghost" type="button" id="dm-project-manage" aria-label="管理项目目录" title="管理项目目录">${ICONS.plus}</button>
         </div>
         <div class="dm-ctx-group">
           <span class="dm-ctx-label">${ICONS.spark}<span>模型</span></span>
@@ -156,6 +155,7 @@ export class BotView {
           this.mode = nextMode;
           this.shellRendered = false;
           this.render(true);
+          $$("[data-dm-mode]", this.root).find((control) => control.dataset.dmMode === nextMode)?.focus();
         }
       });
     });
@@ -275,9 +275,9 @@ export class BotView {
           <div class="composer-wrap">
             <div class="composer">
               <div class="composer-box" id="dm-composer-box">
-                <textarea class="composer-input" id="dm-input" rows="1" placeholder="直接向 ${escapeAttr(p.name)} 下达任务（Enter 发送，Shift+Enter 换行）…">${escapeHtml(this.draft)}</textarea>
+                <textarea class="composer-input" id="dm-input" rows="1" aria-label="写给 ${escapeAttr(p.name)} 的消息" placeholder="写下要处理的工作…">${escapeHtml(this.draft)}</textarea>
                 <div class="composer-bar">
-                  <span class="composer-hint" id="dm-composer-hint">1v1 直连模式 · 工作目录：${escapeHtml(effProj?.name || "默认工作区")}</span>
+                  <span class="composer-hint"><kbd>Enter</kbd> 发送 <kbd>Shift+Enter</kbd> 换行</span>
                   <span class="spacer"></span>
                   <button class="btn xs danger" type="button" id="dm-stop" hidden>${ICONS.stop} 停止</button>
                   <button class="send-btn" type="button" id="dm-send" aria-label="发送" title="发送（Enter）">${ICONS.send}</button>
@@ -298,16 +298,12 @@ export class BotView {
         headSlot.innerHTML = this.headerHTML(bot, p);
         this.bindHeader(bot, p);
       }
-      const hintEl = $("#dm-composer-hint", this.root);
-      if (hintEl) {
-        hintEl.textContent = `1v1 直连模式 · 工作目录：${effProj?.name || "默认工作区"}`;
-      }
     }
 
     const stopBtn = $("#dm-stop", this.root);
     const sendBtn = $("#dm-send", this.root);
     if (stopBtn) stopBtn.hidden = !act.busy;
-    if (sendBtn) sendBtn.disabled = Boolean(act.busy);
+    if (sendBtn) sendBtn.disabled = Boolean(act.busy) || !this.draft.trim();
 
     this.renderFeed(bot, p, messages, act, effProj);
   }
@@ -322,34 +318,33 @@ export class BotView {
     if (!messages.length && !act.busy) {
       feedEl.classList.add("is-empty");
       const starters = startersFor(this.botId, p.name, effProj?.name || "");
-      feedEl.innerHTML = `
-        <div class="welcome dm-welcome">
-          <div class="welcome-orb">${avatar(this.botId, 60)}</div>
-          <h1>${escapeHtml(p.name)}</h1>
-          <p>${escapeHtml(p.tagline || "直连智能体 · 无需群主路由，快速完成定向任务。")}</p>
-          ${effProj ? `<div class="dm-welcome-proj">
-            ${ICONS.folderOpen}
-            <span>当前绑定项目：<strong>${escapeHtml(effProj.name)}</strong></span>
-            <code class="dm-welcome-path">${escapeHtml(effProj.root_path)}</code>
-          </div>` : ""}
-          <div class="suggest-grid dm-starter-grid">
+      const markup = `
+        <section class="dm-intake" aria-labelledby="dm-intake-title">
+          <header class="dm-intake-head">
+            ${avatar(this.botId, 42)}
+            <div><h1 id="dm-intake-title">与 ${escapeHtml(p.name)} 协作</h1>
+            ${p.tagline ? `<p>${escapeHtml(p.tagline)}</p>` : ""}</div>
+          </header>
+          <section class="dm-starters" aria-labelledby="dm-starters-title">
+            <h2 id="dm-starters-title">常用任务</h2>
             ${starters.map((s) => `
-              <button class="suggest-card" type="button" data-dm-starter="${escapeAttr(s.prompt)}">
-                <span class="suggest-ico">${ICONS[s.icon] || ICONS.spark}</span>
-                <span class="suggest-copy">
-                  <b>${escapeHtml(s.title)}</b>
-                  <span>${escapeHtml(s.body)}</span>
-                </span>
+              <button class="dm-starter" type="button" data-dm-starter="${escapeAttr(s.prompt)}">
+                ${ICONS[s.icon] || ICONS.file}
+                <span><strong>${escapeHtml(s.title)}</strong><small>${escapeHtml(s.body)}</small></span>
+                ${ICONS.chevronRight}
               </button>`).join("")}
-          </div>
-          <p class="welcome-note">如需调整浏览器 / 桌面操控授权或系统提示词，请点击右上角「成员档案」。</p>
-        </div>`;
+          </section>
+        </section>`;
+      if (markup === this.intakeMarkup && feedEl.querySelector(".dm-intake")) return;
+      feedEl.innerHTML = markup;
+      this.intakeMarkup = markup;
 
       $$("[data-dm-starter]", feedEl).forEach((btn) => {
         btn.addEventListener("click", () => {
           const input = $("#dm-input", this.root);
           if (!input) return;
-          input.value = btn.dataset.dmStarter || "";
+          const starter = btn.dataset.dmStarter || "";
+          input.value = input.value.trim() ? `${input.value.trimEnd()}\n\n${starter}` : starter;
           this.draft = input.value;
           input.dispatchEvent(new Event("input"));
           input.focus();
@@ -516,21 +511,27 @@ export class BotView {
       if (act.busy) return;
       this.draft = "";
       input.value = "";
+      sendBtn.disabled = true;
       autoGrow();
       this.isLatched = true;
       try {
         await sendDmMessage(this.botId, text);
       } catch (err) {
+        if (!input.value) {
+          input.value = text;
+          input.dispatchEvent(new Event("input"));
+        }
         toast(`发送失败：${err.message}`, "error");
       }
     };
 
     input?.addEventListener("input", () => {
       this.draft = input.value;
+      sendBtn.disabled = dmActivityFor(this.botId).busy || !input.value.trim();
       autoGrow();
     });
     input?.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+      if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229) {
         ev.preventDefault();
         doSend();
       }

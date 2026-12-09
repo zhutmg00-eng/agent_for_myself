@@ -31,8 +31,8 @@ export class ChiefView {
       <div class="chat-body" id="c-scroll"><div class="chat-inner" id="c-inner"></div></div>
       <div class="chief-stage">
         <div class="chief-intro" hidden>
-          <h1>把任务交给 Chief</h1>
-          <p>说清目标与交付要求，Chief 会组织成员协作，并汇总结果。</p>
+          <h1>Chief 调度</h1>
+          <p>交代目标、可用资料和期望的交付，Chief 会分派给合适的成员。</p>
         </div>
       <div class="composer-wrap">
         <div class="composer-inner">
@@ -77,7 +77,7 @@ export class ChiefView {
     };
     input.addEventListener("input", autosize);
     input.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+      if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229) {
         ev.preventDefault();
         this.submit();
       }
@@ -288,7 +288,7 @@ export class ChiefView {
 
   welcomeHTML() {
     return `
-      <h2>从一个示例开始</h2>
+      <h2>常用调度指令</h2>
       <div class="chief-example-grid">
         ${SUGGESTIONS.map((s, i) => `<button class="chief-example" data-suggest="${i}" type="button">
           <span class="chief-example-icon" aria-hidden="true">${ICONS[s.icon]}</span>
@@ -302,7 +302,8 @@ export class ChiefView {
     $$("[data-suggest]", this.root).forEach((btn) => {
       btn.onclick = () => {
         const s = SUGGESTIONS[Number(btn.dataset.suggest)];
-        this.el.input.value = s.prompt;
+        const draft = this.el.input.value.trimEnd();
+        this.el.input.value = draft ? `${draft}\n\n${s.prompt}` : s.prompt;
         this.el.input.focus();
         this.el.input.dispatchEvent(new Event("input"));
       };

@@ -1,18 +1,18 @@
 import {
-  activeProject, createWorkbenchTask, openRoom, pendingApprovalCount, refreshRooms,
-  roomTitle, sortedRooms, state, updateSettings,
+  activeMembers, activeProject, createWorkbenchTask, openBot, openRoom, pendingApprovalCount,
+  refreshRooms, roomTitle, sortedRooms, state, updateSettings,
 } from "../store.js";
 import { escapeHtml, avatar, profileFor } from "../avatars.js";
-import { escapeAttr, ICONS, relTime, toast } from "../ui.js";
+import { closeModal, escapeAttr, ICONS, relTime, toast } from "../ui.js";
 import { formatModelShort } from "../models.js";
 import { modelPickerMarkup, mountModelPicker } from "../model_picker.js";
 
 const DRAFT_KEY = "agentfusion:task-draft";
 const MODES = {
-  collaborate: { label: "协作执行", icon: ICONS.layers, lead: "coder" },
-  document: { label: "文档交付", icon: ICONS.file, lead: "writer" },
-  review: { label: "资料审阅", icon: ICONS.shieldCheck, lead: "coder" },
-  research: { label: "深度调研", icon: ICONS.compass, lead: "explore" },
+  collaborate: { label: "协作执行", hint: "拆分步骤并完成任务", lead: "coder" },
+  document: { label: "文档交付", hint: "撰写、整理并保存文档", lead: "writer" },
+  review: { label: "资料审阅", hint: "核对材料并列出问题", lead: "coder" },
+  research: { label: "深度调研", hint: "核对来源并整理结论", lead: "explore" },
 };
 const STARTERS = [
   ["document", "撰写项目说明", "根据当前项目现有材料撰写一份项目说明，包含用途、上手步骤和需要确认的事项。保存为 project-brief.md。"],
@@ -24,6 +24,11 @@ const LABELS = {
   queued: "排队中", running: "执行中", waiting: "待审批", ready: "待验收", accepted: "已验收",
   attention: "待处理", stopped: "已停止", interrupted: "已中断",
 };
+const TASK_GROUPS = [
+  { label: "需要关注", states: ["waiting", "attention", "ready"], priority: true },
+  { label: "正在推进", states: ["running", "queued"] },
+  { label: "历史任务", states: ["accepted", "stopped", "interrupted"] },
+];
 const draft = { prompt: "", preset: "collaborate", inputs: [], requestId: null };
 try {
   draft.prompt = sessionStorage.getItem(DRAFT_KEY) || "";
@@ -45,7 +50,7 @@ export function taskStatus(room) {
 
 export function taskStatusHTML(room) {
   const status = taskStatus(room);
-  return `<span class="task-state is-${status}"><i aria-hidden="true"></i>${LABELS[status]}</span>`;
+  return `<span class="task-state is-${status}">${LABELS[status]}</span>`;
 }
 
 export function taskModeLabel(room) {
@@ -67,50 +72,94 @@ export class WorkspaceView {
 
   mount() {
     this.root.innerHTML = `<div class="task-home">
-      <header class="task-home-top">
-        <button class="task-location" type="button" data-action="project">${ICONS.folder}<span id="task-project"></span>${ICONS.chevron}</button>
-        <button class="task-link" type="button" data-action="approvals">${ICONS.bell}<span id="task-approval-label">审批</span></button>
-      </header>
-      <div class="task-home-grid">
-        <section class="task-work" aria-labelledby="task-work-title">
-          <h1 id="task-work-title">发起任务</h1>
-          <p class="task-home-intro">写下目标、参考资料和期望的交付物，交给智能体团队执行。</p>
+      <div class="workspace-sheet">
+        <header class="task-home-top">
+          <div class="workspace-title">
+            <button class="task-location" type="button" data-action="project">${ICONS.folder}<span id="task-project"></span>${ICONS.chevron}</button>
+            <h1>协作工作台</h1>
+            <p id="workspace-summary"></p>
+          </div>
+          <div class="task-home-actions">
+            <button class="task-link workspace-secondary" type="button" data-action="files">${ICONS.file}项目文件</button>
+            <button class="task-start" type="button" data-action="compose" aria-haspopup="dialog" aria-keyshortcuts="Control+N Meta+N">${ICONS.plus}发起任务</button>
+          </div>
+        </header>
+        <div class="workspace-deck">
+          <section class="task-history" aria-labelledby="task-history-title">
+            <div class="task-history-title">
+              <h2 id="task-history-title">任务队列</h2>
+              <div class="task-history-tools">
+                <label class="task-history-search">${ICONS.search}<input id="task-query" type="search" placeholder="查找任务" aria-label="搜索此项目的任务"></label>
+                <button class="task-icon" type="button" data-action="refresh" aria-label="刷新任务列表" title="刷新任务列表">${ICONS.refresh}</button>
+              </div>
+            </div>
+            <div class="task-filters" id="task-filters" role="group" aria-label="筛选任务">
+              <button type="button" data-filter="all">全部 <span></span></button>
+              <button type="button" data-filter="active">进行中 <span></span></button>
+              <button type="button" data-filter="waiting">待审批 <span></span></button>
+              <button type="button" data-filter="review">待验收 <span></span></button>
+            </div>
+            <p class="task-sr-only" id="task-history-announcement" role="status"></p>
+            <div id="task-history-results"></div>
+          </section>
+          <aside class="workspace-context" aria-labelledby="workspace-team-title">
+            <section class="workspace-roster">
+              <div class="workspace-roster-head">
+                <h2 id="workspace-team-title">协作成员</h2>
+                <span id="workspace-roster-status"></span>
+              </div>
+              <ul id="workspace-roster-list"></ul>
+            </section>
+            <button class="workspace-approval" type="button" data-action="approvals">
+              ${ICONS.bell}<span><strong id="task-approval-label">审批</strong><small>查看权限请求</small></span>${ICONS.chevronRight}
+            </button>
+          </aside>
+        </div>
+      </div>
+      <dialog class="task-work" id="task-create-dialog" aria-labelledby="task-work-title">
+          <header class="task-dialog-head">
+            <div><h2 id="task-work-title">发起任务</h2><p id="task-dialog-project"></p></div>
+            <button class="task-icon" type="button" data-action="close-compose" aria-label="关闭任务表单" title="关闭">${ICONS.close}</button>
+          </header>
           <form class="task-compose" id="task-form">
-            <fieldset class="task-modes">
-              <legend class="task-sr-only">任务方式</legend>
-              ${Object.entries(MODES).map(([id, mode]) => `<label><input type="radio" name="task-mode" value="${id}" ${draft.preset === id ? "checked" : ""}><span>${mode.icon}${mode.label}</span></label>`).join("")}
-            </fieldset>
-            <textarea id="task-prompt" aria-label="任务描述" maxlength="16000" rows="6" placeholder="例如，阅读项目说明，归纳上线前需要确认的事项，并整理成一份检查清单。"></textarea>
-            <ul class="task-inputs" id="task-inputs" aria-label="输入资料" hidden></ul>
-            <p class="task-inline-error" id="task-form-error" role="alert" hidden></p>
+            <div class="task-compose-body">
+              <div class="task-editor">
+                <label class="task-field-label" for="task-prompt">任务描述</label>
+                <textarea id="task-prompt" autofocus maxlength="16000" rows="5" placeholder="写下要完成的工作、参考材料，以及你希望收到的结果。"></textarea>
+                <ul class="task-inputs" id="task-inputs" aria-label="输入资料" hidden></ul>
+                <details class="task-examples">
+                  <summary>使用任务模板</summary>
+                  <div class="task-example-list">
+                    ${STARTERS.map((entry, index) => `<button type="button" data-starter="${index}">${entry[1]}</button>`).join("")}
+                  </div>
+                </details>
+              </div>
+              <div class="task-plan">
+                <fieldset class="task-modes">
+                  <legend class="task-field-label">执行方式</legend>
+                  <div class="task-mode-list">
+                    ${Object.entries(MODES).map(([id, mode]) => `<label><input type="radio" name="task-mode" value="${id}" aria-label="${mode.label}" aria-describedby="task-mode-${id}-hint"><span><strong>${mode.label}</strong><small id="task-mode-${id}-hint">${mode.hint}</small></span></label>`).join("")}
+                  </div>
+                </fieldset>
+                <p class="task-connect task-research-note" id="task-research-note" hidden>联网调研需要可用且获准的搜索工具。也可添加资料进行离线调研。</p>
+                <div class="task-team" id="task-team"></div>
+              </div>
+            </div>
+            <div class="task-dialog-feedback">
+              <p class="task-inline-error" id="task-form-error" role="alert" hidden></p>
+              <p class="task-connect task-gateway" id="task-connect" hidden><span>模型服务暂不可用。</span><button class="task-link" type="button" data-action="settings">配置模型</button></p>
+            </div>
             <div class="task-compose-foot">
-              <button class="task-link" type="button" data-action="attach" title="最多 3 份文本资料，每份 100 KB">${ICONS.paperclip}添加资料</button>
+              <button class="task-link" type="button" data-action="attach" title="最多 3 份文本资料，每份 100 KB">${ICONS.paperclip}<span id="task-attach-label">添加资料</span></button>
               <input id="task-picker" type="file" multiple accept=".txt,.md,.csv,.json,.yaml,.yml,.log" hidden>
               ${modelPickerMarkup("task-model")}
               <kbd class="task-submit-key" aria-hidden="true">Ctrl ↵</kbd>
-              <button class="task-start" id="task-submit" type="submit" aria-keyshortcuts="Control+Enter Meta+Enter">开始执行 ${ICONS.arrowRight}</button>
+              <button class="task-start" id="task-submit" type="submit" aria-keyshortcuts="Control+Enter Meta+Enter">开始执行</button>
             </div>
           </form>
-          <p class="task-connect" id="task-connect" hidden><span>模型网关暂不可用。</span><button class="task-link" type="button" data-action="settings">配置模型</button></p>
-          <p class="task-connect" id="task-research-note" hidden>侦察员将使用内置调研流程。联网取决于已配置并获准的搜索或页面读取工具；也可以添加资料进行离线调研。</p>
-          <div class="task-team" id="task-team"></div>
-          <section class="task-examples" aria-labelledby="task-examples-title">
-            <h2 id="task-examples-title">常用起点</h2>
-            ${STARTERS.map((entry, index) => `<button type="button" data-starter="${index}">${MODES[entry[0]].icon}<span>${entry[1]}</span>${ICONS.arrowRight}</button>`).join("")}
-          </section>
-        </section>
-        <section class="task-history" aria-labelledby="task-history-title">
-          <div class="task-history-title"><h2 id="task-history-title">项目任务</h2><button class="task-icon" type="button" data-action="refresh" aria-label="刷新任务列表" title="刷新任务列表">${ICONS.refresh}</button></div>
-          <div class="task-history-search">${ICONS.search}<input id="task-query" type="search" placeholder="搜索此项目的任务" aria-label="搜索此项目的任务"></div>
-          <div class="task-filters" id="task-filters" role="group" aria-label="筛选任务">
-            <button type="button" data-filter="all">全部</button>
-            <button type="button" data-filter="active">执行中</button>
-            <button type="button" data-filter="review">待验收</button>
-          </div>
-          <div id="task-history-results"></div>
-        </section>
-      </div>
+      </dialog>
     </div>`;
+    this.dialog = this.root.querySelector("#task-create-dialog");
     this.prompt = this.root.querySelector("#task-prompt");
     this.prompt.value = draft.prompt;
     this.modelPicker = mountModelPicker(this.root.querySelector("#task-model"), {
@@ -132,6 +181,8 @@ export class WorkspaceView {
   }
 
   destroy() {
+    if (this.dialog.querySelector(".modal-backdrop:not([inert])")) closeModal();
+    this.dialog.close();
     this.modelPicker?.destroy();
     this.root.removeEventListener("click", this.click);
     this.root.removeEventListener("input", this.input);
@@ -141,30 +192,64 @@ export class WorkspaceView {
     this.destroyed = true;
   }
 
+  openCompose() {
+    if (!this.dialog.open) this.dialog.showModal();
+    this.prompt.focus();
+  }
+
   click = async (event) => {
     const button = event.target.closest("button");
     if (!button) return;
     if (button.closest(".route-picker")) return;
-    const { task, action, starter, filter, removeInput } = button.dataset;
+    const { task, action, starter, filter, removeInput, workspaceBot } = button.dataset;
     if (task) return openRoom(task).catch((err) => toast(err.message, "error"));
+    if (workspaceBot) return openBot(workspaceBot);
     if (starter != null) {
       const [preset, , prompt] = STARTERS[Number(starter)];
-      draft.preset = preset;
-      draft.prompt = prompt;
+      const hasDraft = Boolean(draft.prompt.trim());
+      const nextPrompt = hasDraft ? `${draft.prompt.trimEnd()}\n\n${prompt}` : prompt;
+      if (nextPrompt.length > this.prompt.maxLength) {
+        this.setError("任务描述超过 16000 字，请删减后再插入模板。");
+        return;
+      }
+      if (!hasDraft) draft.preset = preset;
+      draft.prompt = nextPrompt;
       draft.requestId = null;
-      this.prompt.value = prompt;
+      this.prompt.value = nextPrompt;
+      button.closest("details").open = false;
       storeDraft();
+      this.setError("");
       this.prompt.focus();
+      this.prompt.setSelectionRange(nextPrompt.length, nextPrompt.length);
     } else if (filter) {
       this.filter = filter;
       this.limit = 8;
     } else if (removeInput != null) {
       draft.inputs.splice(Number(removeInput), 1);
       draft.requestId = null;
+      this.root.querySelector("[data-action=attach]").focus();
     } else if (action === "attach") this.root.querySelector("#task-picker").click();
     else if (action === "more") this.limit += 12;
-    else if (action === "refresh") await refreshRooms().catch((err) => toast(err.message, "error"));
-    else if (action) this.actions[action]?.();
+    else if (action === "refresh") {
+      if (button.getAttribute("aria-busy") === "true") return;
+      button.setAttribute("aria-busy", "true");
+      try { await refreshRooms(); } catch { /* the task list shows the sync error */ }
+      finally { button.removeAttribute("aria-busy"); }
+    }
+    else if (action === "compose") this.openCompose();
+    else if (action === "close-compose") this.dialog.close();
+    else if (action === "clear-search") {
+      this.query = "";
+      this.filter = "all";
+      this.limit = 8;
+      const input = this.root.querySelector("#task-query");
+      input.value = "";
+      input.focus();
+    }
+    else if (action) {
+      if (action === "settings" && this.dialog.open) this.dialog.close();
+      this.actions[action]?.();
+    }
     if (!this.destroyed) this.update();
   };
 
@@ -182,7 +267,7 @@ export class WorkspaceView {
   };
 
   shortcut = (event) => {
-    if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.isComposing) {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
       this.prompt.form.requestSubmit();
     }
@@ -254,18 +339,24 @@ export class WorkspaceView {
 
   update() {
     const project = activeProject();
-    this.root.querySelector("#task-project").textContent = project?.name || "默认工作区";
-    this.root.querySelector("#task-project").title = project?.root_path || "";
+    const projectName = project?.name || "默认工作区";
+    this.root.querySelector("#task-project").textContent = projectName;
+    this.root.querySelector("#task-dialog-project").textContent = projectName;
+    const projectButton = this.root.querySelector("[data-action=project]");
+    projectButton.title = project?.root_path || "切换项目目录";
+    projectButton.setAttribute("aria-label", `切换项目目录，当前为${projectName}`);
     const approvalCount = pendingApprovalCount();
-    this.root.querySelector("#task-approval-label").textContent = approvalCount ? `待审批 ${approvalCount}` : "审批";
+    this.root.querySelector("#task-approval-label").textContent = approvalCount ? `${approvalCount} 项待审批` : "权限审批";
+    this.root.querySelector(".workspace-approval").classList.toggle("is-pending", approvalCount > 0);
     const model = state.settings?.model || state.health?.model;
     this.modelPicker?.update(state.models, model);
     this.root.querySelector("#task-connect").hidden = !(state.health && !state.health.gateway_ok);
     const submit = this.root.querySelector("#task-submit");
     submit.disabled = !draft.prompt.trim() || this.submitting || this.loadingInputs;
-    submit.innerHTML = this.submitting ? "正在提交…" : `开始执行 ${ICONS.arrowRight}`;
+    submit.textContent = this.submitting ? "正在提交…" : "开始执行";
     this.prompt.readOnly = this.submitting;
     this.root.querySelector("[data-action=attach]").disabled = this.loadingInputs || this.submitting;
+    this.root.querySelector("#task-attach-label").textContent = this.loadingInputs ? "正在读取…" : "添加资料";
     this.root.querySelectorAll("[name=task-mode]").forEach((radio) => {
       radio.disabled = this.submitting;
       radio.checked = radio.value === draft.preset;
@@ -283,42 +374,97 @@ export class WorkspaceView {
     this.root.querySelector("#task-research-note").hidden = !isResearch;
     const team = isResearch ? ["boss", "explore", "planner", "reviewer", "librarian"]
       : [...new Set(["boss", lead, "librarian", "reviewer"])];
-    const teamMarkup = `<span>执行团队</span><div>${team.map((id) => `<span title="${escapeAttr(profileFor(id, state.botsById[id]).name)}">${avatar(id, 22)}${escapeHtml(profileFor(id, state.botsById[id]).name)}</span>`).join("")}</div>`;
+    const teamMarkup = `<span class="task-field-label">执行团队</span><ul>${team.map((id) =>
+      `<li>${avatar(id, 16)}${escapeHtml(profileFor(id, state.botsById[id]).name)}</li>`).join("")}</ul>`;
     if (teamMarkup !== this.teamMarkup) {
       this.root.querySelector("#task-team").innerHTML = teamMarkup;
       this.teamMarkup = teamMarkup;
     }
-    this.renderHistory(project?.id);
+    const rooms = workspaceTasks(project?.id);
+    const tasks = rooms.map((room) => ({ room, status: taskStatus(room) }));
+    const needsReview = tasks.filter(({ status }) => TASK_GROUPS[0].states.includes(status)).length;
+    const activeCount = tasks.filter(({ status }) => TASK_GROUPS[1].states.includes(status)).length;
+    this.root.querySelector("#workspace-summary").textContent = state.roomsLoading ? "正在同步项目任务…"
+      : needsReview ? `${needsReview} 项任务需要关注，${activeCount} 项正在推进。`
+      : activeCount ? `${activeCount} 项任务正在推进。`
+      : rooms.length ? "当前没有需要处理的任务。" : "在这里调度任务、跟进进度和验收交付。";
+    this.renderRoster(rooms);
+    this.renderHistory(tasks);
   }
 
-  renderHistory(projectId) {
-    const matching = workspaceTasks(projectId).filter((room) =>
-      !this.query || roomTitle(room).toLowerCase().includes(this.query));
-    const buckets = { all: matching, active: [], review: [] };
-    for (const room of matching) {
-      const status = taskStatus(room);
-      if (["running", "queued", "waiting"].includes(status)) buckets.active.push(room);
-      if (status === "ready") buckets.review.push(room);
+  renderRoster(rooms) {
+    const active = new Set(rooms.flatMap((room) => activeMembers(room.room_id).map(({ id }) => id)));
+    const roster = state.bots.filter(({ id }) => id !== "ChiefRouter")
+      .sort((a, b) => Number(active.has(b.id)) - Number(active.has(a.id)));
+    this.root.querySelector("#workspace-roster-status").textContent = active.size ? `${active.size} 位执行中` : `${roster.length} 位成员`;
+    const markup = roster.map(({ id }) => {
+      const profile = profileFor(id, state.botsById[id]);
+      const working = active.has(id);
+      return `<li><button type="button" class="workspace-member" data-workspace-bot="${escapeAttr(id)}">
+        ${avatar(id, 32)}<span class="workspace-member-identity"><strong>${escapeHtml(profile.name)}</strong>
+        ${profile.role && profile.role !== profile.name ? `<small>${escapeHtml(profile.role)}</small>` : ""}</span>
+        ${working ? '<span class="workspace-member-working">执行中</span>' : ICONS.chevronRight}
+      </button></li>`;
+    }).join("");
+    if (markup === this.rosterMarkup) return;
+    const list = this.root.querySelector("#workspace-roster-list");
+    const focused = list.contains(document.activeElement) ? document.activeElement.dataset.workspaceBot : null;
+    list.innerHTML = markup || '<li class="workspace-roster-empty">暂无协作成员</li>';
+    this.rosterMarkup = markup;
+    if (focused) Array.from(list.querySelectorAll("[data-workspace-bot]"))
+      .find((button) => button.dataset.workspaceBot === focused)?.focus({ preventScroll: true });
+  }
+
+  renderHistory(tasks) {
+    const matching = tasks.filter(({ room }) => !this.query ||
+      `${roomTitle(room)} ${taskModeLabel(room)}`.toLowerCase().includes(this.query));
+    const buckets = { all: matching, active: [], waiting: [], review: [] };
+    for (const task of matching) {
+      if (TASK_GROUPS[1].states.includes(task.status)) buckets.active.push(task);
+      if (task.status === "waiting") buckets.waiting.push(task);
+      if (task.status === "ready") buckets.review.push(task);
     }
-    const names = { all: "全部", active: "执行中", review: "待验收" };
     this.root.querySelectorAll("[data-filter]").forEach((button) => {
       const filter = button.dataset.filter;
       button.setAttribute("aria-pressed", String(filter === this.filter));
-      const label = `${names[filter]} · ${buckets[filter].length}`;
-      if (button.textContent !== label) button.textContent = label;
+      const count = button.querySelector("span");
+      const value = state.roomsLoading ? "…" : String(buckets[filter].length);
+      if (count.textContent !== value) count.textContent = value;
     });
-    const rooms = buckets[this.filter];
-    const rows = rooms.slice(0, this.limit).map((room) => `<li>
+    const visible = buckets[this.filter];
+    const rowHTML = ({ room, status }) => {
+      const members = room.members || [];
+      const names = members.map((id) => profileFor(id, state.botsById[id]).name);
+      return `<li>
       <button type="button" class="task-history-row" data-task="${escapeAttr(room.room_id)}">
+        <span class="workspace-task-icon is-${status}" aria-hidden="true">${status === "accepted" ? ICONS.checkCircle : status === "waiting" ? ICONS.bell : ICONS.file}</span>
         <span class="task-history-copy"><strong>${escapeHtml(roomTitle(room))}</strong>
-          <small>${taskModeLabel(room)}${room.updated_at ? ` · ${escapeHtml(relTime(room.updated_at))}` : ""}</small></span>
-        ${taskStatusHTML(room)}${ICONS.chevronRight}
-      </button></li>`).join("");
+          <span class="task-history-mode">${taskModeLabel(room)}${room.updated_at ? `<span>${escapeHtml(relTime(room.updated_at))}</span>` : ""}</span></span>
+        ${names.length ? `<span class="workspace-members-stack" aria-label="协作成员：${escapeAttr(names.join("、"))}" title="${escapeAttr(names.join("、"))}">
+          ${members.slice(0, 3).map((id) => avatar(id, 23)).join("")}${members.length > 3 ? `<small>+${members.length - 3}</small>` : ""}</span>` : ""}
+        <span class="workspace-task-state">${taskStatusHTML(room)}</span>
+        <span class="workspace-task-open" aria-hidden="true">${ICONS.chevronRight}</span>
+      </button></li>`;
+    };
+    let remaining = this.limit;
+    const sections = TASK_GROUPS.map(({ label, states, priority }) => {
+      const group = visible.filter(({ status }) => states.includes(status));
+      if (priority) group.sort((a, b) => states.indexOf(a.status) - states.indexOf(b.status));
+      const rows = group.slice(0, remaining).map(rowHTML).join("");
+      remaining -= Math.min(remaining, group.length);
+      return rows ? `<section class="workspace-task-group"><h3>${label}<span>${group.length}</span></h3><ul>${rows}</ul></section>` : "";
+    }).join("");
     const error = state.roomsError ? '<p class="task-history-empty" role="status">任务列表同步失败，请刷新重试。</p>' : "";
-    const empty = this.query || this.filter !== "all"
-      ? "没有符合条件的任务。试试其他筛选或搜索词。" : "这个项目还没有任务。写下目标，发起第一项任务。";
-    const markup = error + (rows ? `<ul>${rows}</ul>` : error ? "" : `<p class="task-history-empty">${empty}</p>`) +
-      (rooms.length > this.limit ? '<button type="button" class="task-link task-more" data-action="more">显示更多任务</button>' : "");
+    const filtered = this.query || this.filter !== "all";
+    const empty = filtered ? '<strong>没有符合条件的任务</strong><button type="button" class="task-link" data-action="clear-search">清除筛选</button>'
+      : `<span class="workspace-empty-icon" aria-hidden="true">${ICONS.layers}</span><strong>这个项目还没有任务</strong>
+        <p>写下目标，选择协作方式。任务进度和交付会汇集在这里。</p><button type="button" class="task-link workspace-secondary" data-action="compose">${ICONS.plus}发起第一个任务</button>`;
+    const statusText = state.roomsLoading ? "正在读取任务…" : `${visible.length} 项任务`;
+    const announcement = this.root.querySelector("#task-history-announcement");
+    if (announcement.textContent !== statusText) announcement.textContent = statusText;
+    const markup = error + (sections ? sections
+      : error ? "" : `<div class="task-history-empty">${state.roomsLoading ? statusText : empty}</div>`) +
+      (visible.length > this.limit ? '<button type="button" class="task-link task-more" data-action="more">显示更多任务</button>' : "");
     if (markup !== this.historyMarkup) {
       const results = this.root.querySelector("#task-history-results");
       const focusedTask = results.contains(document.activeElement) ? document.activeElement.dataset.task : null;

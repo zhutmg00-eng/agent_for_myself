@@ -5,7 +5,7 @@ import {
   state, boot, subscribe, openRoom, openChief, openBot, openWorkspace, createRoom,
   roomLastPreview, roomTitle, profileOf,
   sortedRooms, refreshHealth, pendingApprovalCount, applyTheme,
-  activeProject, dmLastPreview, toggleInspector,
+  activeProject, activateProject, dmLastPreview, toggleInspector,
 } from "./store.js";
 import { avatar, groupAvatar, profileFor, escapeHtml, brandMarkSvg } from "./avatars.js";
 import {
@@ -119,11 +119,22 @@ function bindRailTooltips() {
   els.sidebar.addEventListener("scroll", hideRailTooltip, true);
 }
 
+function openProjectFiles() {
+  const project = activeProject();
+  if (!project) return openProjectModal();
+  toggleInspector("project", project.id);
+  renderInspector(true);
+}
+
 function bindShell() {
+  $("#skip-content").addEventListener("click", (event) => {
+    event.preventDefault();
+    $("#main").focus();
+  });
   initSidebarMode();
   bindRailTooltips();
   els.btnToggleSidebar?.addEventListener("click", toggleSidebar);
-  const mobile = window.matchMedia("(max-width: 600px)");
+  const mobile = window.matchMedia("(max-width: 780px)");
   const menuButton = $("#btn-mobile-menu");
   const scrim = $("#mobile-scrim");
   const closeMobileMenu = (restoreFocus = false) => {
@@ -166,14 +177,21 @@ function bindShell() {
   $("#btn-usage").addEventListener("click", () => openSettings({ tab: "usage" }));
   $("#btn-search").addEventListener("click", openSearch);
   els.btnProjectSwitch?.addEventListener("click", () => openProjectModal());
-  els.btnProjectFiles?.addEventListener("click", () => {
-    const proj = activeProject();
-    if (!proj) {
-      openProjectModal();
-      return;
+  els.btnProjectFiles?.addEventListener("click", openProjectFiles);
+  $("#btn-manage-projects").addEventListener("click", () => openProjectModal());
+  $("#workspace-projects").addEventListener("click", async (event) => {
+    const button = event.target.closest("[data-workspace-project]");
+    if (!button || button.getAttribute("aria-busy") === "true") return;
+    const id = button.dataset.workspaceProject;
+    button.setAttribute("aria-busy", "true");
+    try {
+      if (id !== activeProject()?.id) await activateProject(id);
+      openWorkspace();
+    } catch (error) {
+      toast(error.message || "无法切换项目", "error");
+    } finally {
+      button.removeAttribute("aria-busy");
     }
-    toggleInspector("project", proj.id);
-    renderInspector(true);
   });
   els.btnThemeToggle?.addEventListener("click", () => {
     const next = state.theme === "dark" ? "light" : "dark";
@@ -197,11 +215,20 @@ function bindShell() {
   document.addEventListener("ah:settings", (ev) => openSettings(ev.detail || {}));
 
   document.addEventListener("keydown", (ev) => {
+    if (ev.isComposing || ev.keyCode === 229) return;
     const mod = ev.ctrlKey || ev.metaKey;
-    if (mod && ev.key.toLowerCase() === "k") { ev.preventDefault(); openSearch(); }
-    if (mod && ev.key.toLowerCase() === "n") { ev.preventDefault(); focusNewTask(); }
-    if (mod && ev.key.toLowerCase() === "b") { ev.preventDefault(); mobile.matches ? menuButton.click() : toggleSidebar(); }
-    if (mod && ev.key === ",") { ev.preventDefault(); openSettings(); }
+    const key = ev.key.toLowerCase();
+    if (mod && ["k", "b", ","].includes(key)) {
+      const dispatch = $("#task-create-dialog[open]");
+      if (dispatch) {
+        closeModal();
+        dispatch.close();
+      }
+    }
+    if (mod && key === "k") { ev.preventDefault(); openSearch(); }
+    if (mod && key === "n") { ev.preventDefault(); focusNewTask(); }
+    if (mod && key === "b") { ev.preventDefault(); mobile.matches ? menuButton.click() : toggleSidebar(); }
+    if (mod && key === ",") { ev.preventDefault(); openSettings(); }
     if (ev.key === "Escape" && els.app.classList.contains("has-mobile-nav")) {
       ev.preventDefault();
       closeMobileMenu(true);
@@ -265,8 +292,22 @@ function renderSidebar() {
   els.chiefCard.classList.toggle("is-active", state.view.type === "chief");
   els.chiefCard.querySelector(".chief-name").textContent = chief.name;
   els.chiefCard.querySelector(".chief-role").textContent = chief.role;
+  els.chiefCard.setAttribute("aria-label", [chief.name, chief.role].filter(Boolean).join(" "));
 
   const curProj = activeProject();
+  const projects = $("#workspace-projects");
+  const projectsMarkup = state.projects.map((project) => `
+    <button class="workspace-project-row" type="button" data-workspace-project="${escapeAttr(project.id)}"
+      title="${escapeAttr(project.root_path || project.name)}"${project.id === curProj?.id ? ' aria-current="true"' : ""}>
+      ${ICONS.folder}<span>${escapeHtml(project.name)}</span>
+    </button>`).join("");
+  if (projectsMarkup !== projects.dataset.markup) {
+    const focused = projects.contains(document.activeElement) ? document.activeElement.dataset.workspaceProject : null;
+    projects.innerHTML = projectsMarkup;
+    projects.dataset.markup = projectsMarkup;
+    if (focused) Array.from(projects.querySelectorAll("[data-workspace-project]"))
+      .find((button) => button.dataset.workspaceProject === focused)?.focus({ preventScroll: true });
+  }
   if (els.projSwName) {
     els.projSwName.textContent = curProj?.name || "默认工作区";
   }
@@ -287,7 +328,7 @@ function renderSidebar() {
   const sidebarTasks = $("#sidebar-tasks");
   const taskMarkup = workspaceTasks(curProj?.id).slice(0, 8).map((room) => `
     <button class="task-side-row" type="button" data-sidebar-task="${escapeAttr(room.room_id)}"
-      title="${escapeAttr(roomTitle(room))}" aria-label="${escapeAttr(roomTitle(room))}"
+      title="${escapeAttr(roomTitle(room))}"
       ${state.view.id === room.room_id ? 'aria-current="page"' : ""}>
       ${ICONS.file}<span class="task-side-title">${escapeHtml(roomTitle(room))}</span>${taskStatusHTML(room)}
     </button>`).join("") || '<p class="task-side-empty">暂无项目任务</p>';
@@ -327,7 +368,8 @@ function renderSidebar() {
   els.connPill.classList.toggle("ok", state.connected);
   els.connPill.classList.toggle("syncing", state.connecting);
   els.connPill.classList.toggle("bad", !state.connected && !state.connecting);
-  els.connText.textContent = state.connected ? "已连接" : state.connecting ? "重连中" : "离线";
+  const connLabel = state.connected ? "本地服务已连接" : state.connecting ? "正在重连" : "本地服务离线";
+  if (els.connText.textContent !== connLabel) els.connText.textContent = connLabel;
 
   if (els.sideConnBadge) {
     els.sideConnBadge.classList.toggle("ok", state.connected);
@@ -362,7 +404,7 @@ function renderTitle() {
 
 function focusNewTask() {
   openWorkspace();
-  $("#task-prompt")?.focus();
+  currentView?.openCompose?.();
 }
 
 function renderView() {
@@ -377,6 +419,7 @@ function renderView() {
     if (type === "workspace") {
       currentView = new WorkspaceView(els.view, {
         project: openProjectModal,
+        files: openProjectFiles,
         approvals: () => openSettings({ tab: "approvals" }),
         settings: openSettings,
       });
@@ -385,7 +428,7 @@ function renderView() {
       currentView = new ChiefView(els.view);
       currentView.mount();
     } else if (isTask) {
-      currentView = new TaskView(els.view, id, { approvals: () => openSettings({ tab: "approvals" }) });
+      currentView = new TaskView(els.view, id, { approvals: () => openSettings({ tab: "approvals", roomId: id }) });
       currentView.mount();
     } else if (type === "group") {
       currentView = new GroupView(els.view);
@@ -643,8 +686,7 @@ function renderLoading() {
       <div class="welcome">
         <div class="welcome-brand-badge">${brandMarkSvg(34)}</div>
         <h1>AgentFusion</h1>
-        <p>群聊智能体工作台 · pi 内核</p>
-        <p class="welcome-status">${state.error ? `本地服务连接失败：${escapeHtml(state.error)}` : "正在连接本地运行时…"}</p>
+        <p class="welcome-status" role="status">${state.error ? `本地服务连接失败：${escapeHtml(state.error)}` : "正在连接本地服务…"}</p>
         ${state.error ? `<div class="welcome-actions"><button class="btn primary" id="retry-boot">重试连接</button></div>` : ""}
       </div>
     </div></div>`;

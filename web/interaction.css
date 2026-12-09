@@ -1,0 +1,69 @@
+/* DS Bot reference: warm neutral navigation, stable destinations, one warm action. */
+:root {
+  --shell-bg: #f0eee7;
+  --shell-well: #f8f6ef;
+  --shell-control: #e8e3d8;
+  --shell-border: #d7d0c2;
+  --shell-text: #2b2b26;
+  --shell-meta: #5f5c51;
+  --shell-accent: #88401e;
+  --shell-warning: #79521b;
+  --shell-error: #a23326;
+  --task-primary: #a24620;
+  --task-primary-hover: #853718;
+  --task-primary-ink: #fff9f2;
+  --work-press-lip: #6d2d15;
+}
+[data-theme="dark"] {
+  --shell-bg: #242320;
+  --shell-well: #2d2b26;
+  --shell-control: #3a352e;
+  --shell-border: #52483b;
+  --shell-text: #f4eee3;
+  --shell-meta: #c3b8a8;
+  --shell-accent: #f0ab80;
+  --shell-warning: #e5c285;
+  --shell-error: #edb3a9;
+  --task-primary: #e8a276;
+  --task-primary-hover: #f1b99a;
+  --task-primary-ink: #321b10;
+  --work-press-lip: #ac6a48;
+}
+.app-header .brand-mark { color: var(--shell-accent); }
+.sidebar .side-head { gap: 6px; }
+.sidebar .new-pill-btn, .sidebar .workspace-nav { border-radius: 12px; }
+.sidebar .chief-card {
+  margin: 0; min-height: 42px; border-radius: 12px;
+  background: transparent; border-color: transparent; box-shadow: none;
+}
+.sidebar .chief-card:is(.is-active,:hover) { background: var(--shell-control); }
+.sidebar .chief-card.is-active { border-color: var(--shell-border); }
+.sidebar .chief-meta { flex: 1; }
+.sidebar .task-sidebar-section { display: block; }
+.sidebar .task-side-row { min-height: 38px; border-radius: 10px; }
+.sidebar .task-side-row:hover { background: var(--shell-well); }
+.sidebar .task-side-row[aria-current="page"] { background: var(--shell-control); }
+.sidebar .task-side-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar .task-side-row .task-state { color: var(--shell-meta); background: transparent; }
+.sidebar .side-collapsible summary { min-height: 36px; padding-block: 7px; }
+.sidebar .side-collapsible summary:hover { background: var(--shell-well); border-radius: 10px; }
+.sidebar .workspace-project-index button { border-radius: 10px; }
+.app-body .main { border-radius: 17px; }
+.task-home .task-start:not(:disabled), .task-layout .task-start:not(:disabled) {
+  box-shadow: inset 0 -2px 0 var(--work-press-lip);
+}
+.task-home .task-start:active:not(:disabled), .task-layout .task-start:active:not(:disabled) {
+  box-shadow: inset 0 2px 0 var(--work-press-lip);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :is(.task-home,.task-layout,.sidebar) :is(.task-start,.task-link,.task-side-row,.workspace-nav,.chief-card,.new-pill-btn) {
+    transition: scale 160ms cubic-bezier(.2,.8,.2,1), translate 160ms cubic-bezier(.2,.8,.2,1), background-color 140ms ease, box-shadow 140ms ease;
+  }
+  :is(.task-home,.task-layout,.sidebar) :is(.task-start,.task-link,.task-side-row,.workspace-nav,.chief-card,.new-pill-btn):active:not(:disabled) {
+    scale: .975; translate: 0 1px; transition-duration: 65ms;
+  }
+}
+@media (max-width: 600px) {
+  .app-body .main { border-radius: 0; }
+  .sidebar .chief-card { min-height: 44px; }
+}

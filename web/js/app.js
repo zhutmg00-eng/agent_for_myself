@@ -326,7 +326,7 @@ function renderSidebar() {
 
   renderRoomList();
   const sidebarTasks = $("#sidebar-tasks");
-  const taskMarkup = workspaceTasks(curProj?.id).slice(0, 8).map((room) => `
+  const taskMarkup = workspaceTasks(curProj?.id).slice(0, state.view.type === "workspace" ? 4 : 8).map((room) => `
     <button class="task-side-row" type="button" data-sidebar-task="${escapeAttr(room.room_id)}"
       title="${escapeAttr(roomTitle(room))}"
       ${state.view.id === room.room_id ? 'aria-current="page"' : ""}>

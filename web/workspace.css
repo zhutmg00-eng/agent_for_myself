@@ -175,7 +175,7 @@ html, body { overflow-x: clip; }
 .app-header .conn-pill.ok { color: var(--shell-meta); }
 .app-header .conn-pill.syncing { color: var(--shell-warning); }
 .app-header .conn-pill.bad { color: var(--shell-error); }
-.sidebar:has(.workspace-nav[aria-current="page"]) :is(.project-switcher, .task-sidebar-section) { display: none; }
+.sidebar:has(.workspace-nav[aria-current="page"]) .project-switcher { display: none; }
 .workspace-project-index { display: none; }
 .sidebar:not(.is-rail):has(.workspace-nav[aria-current="page"]) .workspace-project-index { display: block; margin: 0 0 16px; }
 .workspace-project-index header {

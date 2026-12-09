@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="/static/app.css">
 <link rel="stylesheet" href="/static/workspace.css">
 <link rel="stylesheet" href="/static/chief-workbench.css">
+<link rel="stylesheet" href="/static/interaction.css">
 </head>
 <body>
 <div class="app" id="app">
@@ -70,6 +71,16 @@
           <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="2"/><path d="M3 8h14m-9 0v9"/></svg>
           <span>工作台</span>
         </button>
+        <button class="chief-card" id="chief-card" data-tooltip="Chief · 智能体总管" title="Chief · 智能体总管（对话）" aria-label="Chief 总管">
+          <span class="chief-orb" id="chief-orb"></span>
+          <span class="chief-meta">
+            <span class="chief-name">Chief</span>
+            <span class="chief-role">总管</span>
+          </span>
+          <span class="chief-arrow" aria-hidden="true">
+            <svg viewBox="0 0 20 20"><path d="m7.5 4.8 5.2 5.2-5.2 5.2"/></svg>
+          </span>
+        </button>
       </div>
 
       <div class="side-scroll" id="side-scroll">
@@ -115,17 +126,6 @@
       </div>
 
       <div class="side-foot" id="side-foot">
-        <button class="chief-card" id="chief-card" data-tooltip="Chief · 智能体总管" title="Chief · 智能体总管（对话）" aria-label="Chief 总管">
-          <span class="chief-orb" id="chief-orb"></span>
-          <span class="chief-meta">
-            <span class="chief-name">Chief</span>
-            <span class="chief-role">总管</span>
-          </span>
-          <span class="chief-arrow" aria-hidden="true">
-            <svg viewBox="0 0 20 20"><path d="m7.5 4.8 5.2 5.2-5.2 5.2"/></svg>
-          </span>
-        </button>
-
         <div class="side-status-row" id="side-status-row">
           <div class="side-conn-badge ok" id="side-conn-badge" title="服务连接状态">
             <span class="status-lamp" id="side-conn-dot"></span>

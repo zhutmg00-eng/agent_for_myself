@@ -14,7 +14,8 @@ const sandboxRoot = path.join("D:\\能力测试\\temp\\fusion-browser-verify", `
 fs.mkdirSync(sandboxRoot, { recursive: true });
 process.env.FUSION_DATA_ROOT = sandboxRoot;
 const originalPath = process.env.PATH;
-process.env.PATH = "C:\\Windows\\System32;C:\\Windows";
+const sysRoot = process.env.SystemRoot || process.env.WINDIR || "";
+process.env.PATH = sysRoot ? `${path.join(sysRoot, "System32")}${path.delimiter}${sysRoot}` : "";
 
 const { BrowserManager, createBrowserTools } = await import(pathToFileURL(browserModPath).href);
 const { isCDrivePath } = await import(pathToFileURL(cdriveModPath).href);

@@ -320,7 +320,7 @@ export class GroupView {
             <div class="composer-bar">
               <div class="composer-bar-left">
                 <button class="composer-btn" id="btn-attach" type="button" title="添加附件" aria-label="添加附件" ${this.task ? "hidden" : ""}>${ICONS.paperclip}</button>
-                <button class="composer-btn" id="g-plus" type="button" title="快捷动作" aria-label="快捷动作">${ICONS.spark}</button>
+                <button class="composer-btn" id="g-plus" type="button" title="快捷动作" aria-label="快捷动作" aria-controls="g-menu" aria-expanded="false">${ICONS.spark}</button>
                 <span class="composer-policy-pill" id="composer-policy" title="上下文策略">
                   <span class="policy-dot"></span><span class="policy-text">共享全文</span>
                 </span>
@@ -335,7 +335,7 @@ export class GroupView {
           </div>
           <div class="mention-pop" id="composer-mentions" hidden></div>
           <div class="mention-pop" id="g-mentions" style="display:none" hidden></div>
-          <div class="composer-menu" id="g-menu" hidden>
+          <div class="composer-menu" id="g-menu" role="group" aria-label="快捷动作" hidden>
             <button data-menu="mention">${ICONS.users}<span>提及成员</span><small>@</small></button>
             <button data-menu="files">${ICONS.folder}<span>群文件空间</span><small>${(state.files[this.roomId] || []).length}</small></button>
             <button data-menu="settings">${ICONS.settings}<span>群资料与权限</span></button>
@@ -451,20 +451,40 @@ export class GroupView {
       });
     }
 
+    const setQuickActions = (open, restore = false) => {
+      this.el.menu.hidden = !open;
+      plus.setAttribute("aria-expanded", String(open));
+      if (open) this.el.menu.querySelector("button")?.focus({ preventScroll: true });
+      else if (restore) plus.focus({ preventScroll: true });
+    };
     plus.addEventListener("click", (ev) => {
       ev.stopPropagation();
       const fileCount = (state.files[this.roomId] || []).length
         || state.roomById[this.roomId]?.file_count || 0;
       const fileBadgeEl = this.el.menu.querySelector('[data-menu="files"] small');
       if (fileBadgeEl) fileBadgeEl.textContent = String(fileCount);
-      this.el.menu.hidden = !this.el.menu.hidden;
+      setQuickActions(this.el.menu.hidden, true);
       this.el.mentions.hidden = true;
     });
 
+    this.el.menu.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault(); event.stopPropagation(); setQuickActions(false, true);
+      } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+        event.preventDefault();
+        const actions = [...this.el.menu.querySelectorAll("button")];
+        const i = actions.indexOf(document.activeElement);
+        const next = event.key === "Home" ? 0 : event.key === "End" ? actions.length - 1 : (i + actions.length + (event.key === "ArrowDown" ? 1 : -1)) % actions.length;
+        actions[next]?.focus();
+      }
+    });
+    this.el.menu.addEventListener("focusout", (event) => {
+      if (event.relatedTarget && event.relatedTarget !== plus && !this.el.menu.contains(event.relatedTarget)) setQuickActions(false);
+    });
     this.el.menu.addEventListener("click", (ev) => {
       const btn = ev.target.closest("[data-menu]");
       if (!btn) return;
-      this.el.menu.hidden = true;
+      setQuickActions(false, true);
       if (btn.dataset.menu === "mention") {
         this.el.input.value += this.el.input.value.endsWith(" ") || !this.el.input.value ? "@" : " @";
         this.el.input.focus();
@@ -482,7 +502,7 @@ export class GroupView {
     document.addEventListener("ah:inspector", this.onInspectorChange);
 
     this.onDocMouseDown = (ev) => {
-      if (!this.el.menu.hidden && !this.el.composerInner.contains(ev.target)) this.el.menu.hidden = true;
+      if (!this.el.menu.hidden && !this.el.menu.contains(ev.target) && !plus.contains(ev.target)) setQuickActions(false);
       if (!this.el.mentions.hidden && !this.el.composerInner.contains(ev.target)) this.el.mentions.hidden = true;
     };
     document.addEventListener("mousedown", this.onDocMouseDown);

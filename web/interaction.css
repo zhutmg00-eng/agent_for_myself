@@ -167,7 +167,7 @@
   .route-trigger:active { scale: .975; }
 }
 @media (prefers-reduced-motion: reduce) { .route-trigger > .route-icon { transition: none; } }
-@keyframes picker-in { from { translate: 0 var(--picker-offset); opacity: .82; } }
+@keyframes picker-in { from { translate: 0 var(--picker-offset); } }
 @media (max-width: 860px) {
   .composer-bar .composer-hint { display: none; }
   .composer-bar-left { flex-wrap: wrap; }

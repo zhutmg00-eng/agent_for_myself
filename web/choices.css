@@ -1,0 +1,145 @@
+/* Shared visual and interaction tokens for app-native form and searchable pickers. */
+:root {
+  --choice-height: 35px;
+  --choice-row: 42px;
+  --choice-radius: 10px;
+  --choice-row-radius: 9px;
+  --choice-menu-radius: 16px;
+  --choice-border: var(--line);
+  --choice-surface: var(--surface);
+  --choice-active: var(--data-soft);
+  --choice-shadow: var(--work-shadow), 0 9px 25px -10px var(--task-scrim);
+  --choice-ease: cubic-bezier(.2,.8,.2,1);
+}
+.route-trigger, select:not([multiple]):not([size]) {
+  min-height: var(--choice-height);
+  border: 1px solid var(--choice-border);
+  border-radius: var(--choice-radius);
+  background-color: var(--choice-surface);
+  color: var(--text);
+  font: 500 13px var(--font);
+}
+select:not([multiple]):not([size]) { max-width: 100%; min-width: 0; height: auto; }
+.route-trigger:hover, select:not([multiple]):not([size]):enabled:hover { border-color: var(--line-strong); }
+.route-trigger[aria-expanded="true"], select:not([multiple]):not([size]):open {
+  background-color: var(--surface-3);
+  border-color: var(--line-strong);
+}
+.route-trigger:focus-visible, select:not([multiple]):not([size]):focus-visible {
+  outline: 2px solid var(--data);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+.route-panel {
+  border-color: var(--choice-border);
+  border-radius: var(--choice-menu-radius);
+  background: var(--choice-surface);
+  box-shadow: var(--choice-shadow);
+}
+.route-option { min-height: var(--choice-row); border-radius: var(--choice-row-radius); }
+.route-option[aria-selected="true"] { background: var(--choice-active); }
+@supports (appearance: base-select) and selector(::picker(select)) {
+  select:not([multiple]):not([size]),
+  select:not([multiple]):not([size])::picker(select) {
+    appearance: base-select;
+  }
+  select:not([multiple]):not([size]) {
+    align-items: center;
+    gap: 8px;
+    position: relative;
+    padding: 0 32px 0 10px;
+    background-image: none;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  select::picker-icon {
+    color: var(--text-3);
+    position: absolute;
+    inset-inline-end: 9px;
+    top: 50%;
+    translate: 0 -50%;
+    pointer-events: none;
+    /* Same thin chevron proportions as the searchable picker. */
+    content: "";
+    inline-size: 15px;
+    block-size: 15px;
+    background-color: currentColor;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='m5 8 5 5 5-5' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  }
+  select:open::picker-icon { rotate: 180deg; }
+  select:not([multiple]):not([size])::picker(select) {
+    box-sizing: border-box;
+    inline-size: min(max(anchor-size(width), 12rem), calc(100dvw - 24px));
+    max-block-size: min(24rem, calc(100dvh - 28px));
+    margin-block: 6px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 5px;
+    border: 1px solid var(--choice-border);
+    border-radius: var(--choice-menu-radius);
+    background: var(--choice-surface);
+    color: var(--text);
+    box-shadow: var(--choice-shadow);
+    font: 500 13px var(--font);
+  }
+  select:not([multiple]):not([size]) option {
+    min-block-size: var(--choice-row);
+    align-items: center;
+    gap: 7px;
+    padding: 7px 9px;
+    border-radius: var(--choice-row-radius);
+    white-space: normal;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+  select:not([multiple]):not([size]) option:checked { background: var(--choice-active); }
+  select:not([multiple]):not([size]) option:is(:hover,:focus-visible):enabled { background: var(--surface-2); }
+  select:not([multiple]):not([size]) option:checked:is(:hover,:focus-visible) {
+    background: var(--choice-active);
+    outline: 1px solid var(--data-border);
+    outline-offset: -1px;
+  }
+  select:not([multiple]):not([size]) option:disabled { opacity: .55; cursor: default; }
+  select option::checkmark { order: 1; margin-inline-start: auto; color: var(--data); flex: none; }
+  select optgroup { color: var(--text-3); padding: 4px 0 0; font-size: 12px; }
+  select optgroup option { color: var(--text); font-size: 13px; }
+  @media (prefers-reduced-motion: no-preference) {
+    select::picker-icon { transition: rotate 150ms ease-out; }
+    select:open::picker(select) { animation: choice-in 140ms var(--choice-ease) both; }
+  }
+  @keyframes choice-in { from { translate: 0 -3px; } }
+}
+@media (pointer: coarse) { :root { --choice-height: 44px; --choice-row: 44px; } }
+
+/* Action and mention lists keep their distinct behaviors, but look like the same menu family. */
+:is(.composer-menu, .mention-pop) {
+  border-color: var(--choice-border);
+  border-radius: var(--choice-menu-radius);
+  background: var(--choice-surface);
+  box-shadow: var(--choice-shadow);
+  max-inline-size: min(320px, calc(100dvw - 32px));
+  overscroll-behavior: contain;
+}
+.composer-menu button, .mention-item {
+  min-block-size: var(--choice-row);
+  border-radius: var(--choice-row-radius);
+}
+.mention-item.is-active, .composer-menu button:focus-visible {
+  background: var(--choice-active);
+  outline: 1px solid var(--data-border);
+  outline-offset: -1px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :is(.composer-menu,.mention-pop):not([hidden]) { animation: choice-in 140ms var(--choice-ease) both; }
+}
+
+/* Segmented choices stay inline rather than being hidden in a menu. */
+.seg { border-radius: var(--choice-radius); border-color: var(--choice-border); }
+.seg button { border-radius: var(--choice-row-radius); }
+.seg button.is-on, [data-theme="dark"] .seg button.is-on { background: var(--choice-active); border-color: var(--data-border); }
+.seg button:focus-visible { outline: 2px solid var(--data); outline-offset: 1px; }
+
+/* Keep checkboxes and radio choices native for assistive technology, themed for the app. */
+input:is([type="checkbox"], [type="radio"]) { accent-color: var(--data); }
+input:is([type="checkbox"], [type="radio"]):focus-visible { outline: 2px solid var(--data); outline-offset: 3px; }

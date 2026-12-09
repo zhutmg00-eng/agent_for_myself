@@ -21,3 +21,9 @@ Validation: run `node --test tests/chat_effort.test.mjs` for scoped effort, real
 ### Cohesive chat pickers
 
 The DM model picker moved from its native header dropdown into the composer alongside the effort picker. Both use the same app-surface menu, placement logic, selected and focused treatments; the member's “follow global model” choice is preserved. At narrow widths the conversation header no longer compresses names into a vertical column. See `scripts/smoke_chat_pickers.mjs` for desktop, compact, dark, and reduced-motion checks with screenshot support.
+
+### App-wide choice controls
+
+Nine standard single-select sites on the workspace, direct chat, group inspector, member profile, and settings use the same surface, focus, selected and open states as the searchable toolbar picker. Forms are styled at the app root so new single-select settings inherit the treatment. Chromium's customizable select retains native form state, keyboard, option groups and change events. Unsupported engines retain standard controls. The Windows folder picker intentionally still calls the OS. Group shortcuts and mentions share those menu tokens; shortcuts support arrow navigation and Escape.
+
+Run `node scripts/smoke_choice_surfaces.mjs` for the nine actual UI locations, including opening, closing, viewport bounds, directory selection, dark theme and reduced motion. `node scripts/smoke_chat_pickers.mjs` covers the searchable and effort variants.

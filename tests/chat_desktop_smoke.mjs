@@ -83,6 +83,12 @@ test("packaged Electron: folder picker wiring, binding and per-turn chat control
         bounds.x+bounds.width <= viewport.width+1 && bounds.y+bounds.height <= viewport.height+1);
       assert.equal(await panel.evaluate(el=>el.matches(":popover-open")),true);
     };
+    const projectChoice=page.locator("#dm-project-select");
+    assert.equal(await projectChoice.evaluate(el=>getComputedStyle(el,"::picker(select)").appearance),"base-select");
+    await projectChoice.click();
+    await page.waitForFunction(()=>document.querySelector("#dm-project-select").matches(":open"));
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(()=>!document.querySelector("#dm-project-select").matches(":open"));
     await page.setViewportSize({width:1234,height:850});
     const effort = page.locator(".chat-effort .route-trigger");
     const model = page.locator("#dm-model .route-trigger");

@@ -13,6 +13,7 @@
     "dev": "node src/main.js",
     "desktop": "node scripts/start_dev.mjs",
     "test": "node --test \"tests/**/*.test.mjs\"",
+    "test:choices": "node scripts/smoke_choice_surfaces.mjs && node scripts/smoke_chat_pickers.mjs",
     "test:live": "node --test --test-concurrency=1 tests/live_magpie_deepseek.mjs tests/live_magpie_flash_workbench.mjs",
     "test:live:research": "node --test tests/live_magpie_deep_research.mjs",
     "build": "node scripts/build_portable.mjs",

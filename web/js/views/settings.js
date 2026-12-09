@@ -1284,14 +1284,14 @@ function botsTab(selectedBot, ctx) {
           <div class="field"><label>显示名称</label><input class="input" id="b-name" value="${escapeAttr(p.name)}"></div>
           <div class="field"><label>身份签名</label><input class="input" id="b-tagline" value="${escapeAttr(p.tagline)}" placeholder="用一句话说明它负责什么"></div>
           <div class="field">
-            <label>专属模型 <span class="tag is-xs ${overrideModel ? "accent" : ""}">${overrideModel ? "独立指定" : "跟随全局默认"}</span></label>
+            <label for="b-model">专属模型 <span class="tag is-xs ${overrideModel ? "accent" : ""}">${overrideModel ? "独立指定" : "跟随全局默认"}</span></label>
             <div class="bot-model-field-row">
               <select class="select" id="b-model">${modelOpts}</select>
               <button class="btn sm" id="b-refresh-models" type="button" title="重新从网关探测模型">${ICONS.refresh} 刷新模型</button>
             </div>
             <div class="field-hint">选择「跟随全局默认」可随通用设置统一切换；也可任选网关内模型或输入自定义模型 ID，保存后立即热更新活跃群聊。</div>
           </div>
-          <div class="field"><label>思考强度</label><select class="select" id="b-thinking">${["off", "low", "medium", "high"].map((lv) => `<option value="${lv}"${(bot.thinking_level || "off") === lv ? " selected" : ""}>${({ off: "关闭（最快）", low: "低", medium: "中", high: "高（最稳）" })[lv]}</option>`).join("")}</select></div>
+          <div class="field"><label for="b-thinking">思考强度</label><select class="select" id="b-thinking">${["off", "low", "medium", "high"].map((lv) => `<option value="${lv}"${(bot.thinking_level || "off") === lv ? " selected" : ""}>${({ off: "关闭", low: "低", medium: "中", high: "高" })[lv]}</option>`).join("")}</select></div>
           <div class="field">
             <label>操控能力授权（默认关闭，需手动授予）</label>
             <div class="bot-cap-actions">

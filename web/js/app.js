@@ -697,6 +697,10 @@ async function start() {
   const restoredTask = /^#(task-[0-9a-f]{32})$/.exec(window.location.hash)?.[1];
   cacheEls();
   bindShell();
+  // Let Escape dismiss a browser-owned picker before closing an app dialog.
+  if (CSS.supports('selector(select:open)')) document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && document.querySelector('select:open')) event.stopImmediatePropagation();
+  }, { capture: true });
   setMentionColorizer((name) => profileFor(name).color);
   renderLoading();
   subscribe(() => {

@@ -2375,16 +2375,19 @@ svg {
 
 .send-btn {
   width: 34px;
+  min-width: 34px;
   height: 34px;
+  min-height: 34px;
+  flex: 0 0 auto;
   border-radius: var(--r-sm);
   display: grid;
   place-items: center;
   background: var(--accent);
-  color: var(--bg);
+  color: var(--accent-ink, var(--bg));
   transition: transform var(--dur-quick), opacity var(--dur-quick), background var(--dur-quick);
 }
 [data-theme="dark"] .send-btn {
-  color: #111111;
+  color: var(--accent-ink, #1e2619);
 }
 .send-btn svg { width: 16px; height: 16px; stroke-width: 2; }
 .send-btn:hover:not(:disabled) { opacity: 0.88; }
@@ -2774,11 +2777,11 @@ svg {
 .btn.primary {
   background: var(--accent);
   border-color: transparent;
-  color: var(--bg);
+  color: var(--accent-ink, var(--bg));
 }
-[data-theme="dark"] .btn.primary { color: #111111; }
+[data-theme="dark"] .btn.primary { color: var(--accent-ink, #1e2619); }
 .btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
-[data-theme="dark"] .btn.primary:hover:not(:disabled) { color: #111111; }
+[data-theme="dark"] .btn.primary:hover:not(:disabled) { color: var(--accent-ink, #1e2619); }
 .btn.ghost {
   background: transparent;
   border-color: transparent;
@@ -4839,6 +4842,13 @@ svg {
   .think-body { transition: none; }
   .think-pulse i:last-child { animation: none; opacity: 0.5; }
   .suggest-card:hover { transform: none; }
+  .conn-pill.syncing .conn-dot,
+  .side-conn-badge.syncing .status-lamp,
+  .ext-status-dot.is-connecting,
+  .ev-badge.is-mismatch,
+  .typing-dots i,
+  .stream-caret,
+  .skel-block { animation: none !important; }
 }
 
 /* ==========================================================================
@@ -4963,21 +4973,22 @@ svg {
   border-color: rgba(167, 139, 250, 0.28);
 }
 
-/* Dark-mode primary buttons & send button refinement */
+/* Dark-mode primary buttons & send button — follow workspace theme tokens */
 [data-theme="dark"] .btn.primary {
-  background: #2563eb;
-  color: #ffffff;
+  background: var(--accent);
+  color: var(--accent-ink, #1e2619);
 }
 [data-theme="dark"] .btn.primary:hover:not(:disabled) {
-  background: #3b82f6;
-  color: #ffffff;
+  background: var(--accent-hover);
+  color: var(--accent-ink, #1e2619);
 }
 [data-theme="dark"] .send-btn:not(:disabled):not(.is-stop) {
-  background: #2563eb;
-  color: #ffffff;
+  background: var(--accent);
+  color: var(--accent-ink, #1e2619);
 }
 [data-theme="dark"] .send-btn:hover:not(:disabled):not(.is-stop) {
-  background: #3b82f6;
+  background: var(--accent-hover);
+  color: var(--accent-ink, #1e2619);
   opacity: 1;
 }
 

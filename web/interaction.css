@@ -1,3 +1,6 @@
+/* Hallmark · checked: 2026-12-09 · genre: modern-minimal (inferred)
+ * shape: app screen · built: the project · redesign: polish · v2.0.0
+ * Hallmark · answered F24 · task-work is a modal dialog floating over a dimmed backdrop, so both edge definition and dialog elevation are required */
 /* DS Bot reference: warm neutral navigation, stable destinations, one warm action. */
 :root {
   --shell-bg: #f0eee7;
@@ -108,7 +111,7 @@
 .task-detail-header .task-start, .task-detail-header .task-panel-toggle { border-radius: 12px; }
 .task-detail-panel .task-steps { display: grid; gap: 8px; }
 .task-detail-panel .task-steps li {
-  border: 1px solid var(--line); padding: 10px; border-radius: 14px; background: var(--surface);
+  border: 1px solid var(--line); padding: 10px; border-radius: 14px; background: var(--surface); color: var(--text);
 }
 .task-detail-panel .task-steps li::before { display: none; }
 .handoff-route { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: 6px; }
@@ -134,9 +137,10 @@
 }
 
 /* Shared model and effort picker surfaces, including the task composer. */
+.route-picker { min-width: 0; max-width: 100%; }
 .route-trigger {
-  gap: 7px; min-height: 35px; padding-inline: 10px; border-radius: 10px;
-  background: var(--surface); border-color: var(--line);
+  gap: 7px; min-height: 35px; max-width: min(290px, 100%); padding-inline: 10px; border-radius: 10px;
+  background: var(--surface); border-color: var(--line); color: var(--text);
 }
 .route-trigger[aria-expanded="true"] { background: var(--surface-3); border-color: var(--line-strong); }
 .route-prefix { color: var(--text-3); }
@@ -146,7 +150,7 @@
 .route-trigger[aria-expanded="true"] > .route-icon { rotate: 180deg; }
 .route-panel {
   --picker-offset: -5px;
-  border-color: var(--line); border-radius: 16px;
+  border-color: var(--line); border-radius: 16px; color: var(--text);
   padding: 3px; box-shadow: var(--work-shadow), 0 9px 25px -10px var(--task-scrim);
 }
 .route-panel[data-side="above"] { --picker-offset: 5px; }
@@ -173,25 +177,32 @@
   .composer-bar .composer-hint { display: none; }
   .composer-bar-left { flex-wrap: wrap; }
 }
+.dm-mode-seg { height: auto; }
 @media (pointer: coarse) {
   .route-trigger, .effort-panel .route-option { min-height: 44px; }
+  .tb-btn, .modal-close { min-width: 40px; min-height: 40px; }
+  .send-btn, .composer-btn { min-width: 40px; min-height: 40px; }
+  .dm-head-actions .btn, .dm-mode-seg button, .modal .btn, .seg button, .modal .input,
+  .task-history-search input { min-height: 40px; height: auto; }
+  #dm-project-manage { min-width: 40px; min-height: 40px; width: 40px; height: 40px; }
 }
 
-/* Keep the member identity readable and the two controls alongside Send in narrow chat windows. */
+/* Keep the member identity readable and controls unwrapped/unclipped in narrow chat windows. */
 @media (max-width: 640px) {
   .dm-shell .dm-head {
     display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center;
-    gap: 7px 10px; padding: 10px 12px;
+    gap: 8px 10px; padding: 10px 12px;
   }
   .dm-shell .dm-head-actions {
     grid-column: 1 / -1; width: 100%; min-width: 0; margin: 0;
-    justify-content: flex-start; flex-wrap: nowrap; overflow-x: auto;
-    scrollbar-width: thin; padding: 2px 2px 4px;
+    justify-content: flex-start; flex-wrap: wrap; gap: 6px; padding: 2px 0;
   }
   .dm-shell .dm-head-actions > * { flex: none; }
   .dm-shell .dm-head-sub { min-width: 0; overflow: hidden; white-space: nowrap; }
   .dm-shell .dm-head-sub .dm-sub-item { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .dm-shell .composer-bar { flex-wrap: nowrap; gap: 6px; }
-  .dm-shell .composer-bar-left { flex: 1 1 auto; flex-wrap: nowrap; }
+  .dm-shell .composer-bar-left { flex: 1 1 auto; flex-wrap: nowrap; min-width: 0; }
   .dm-shell .composer-bar-right { flex: 0 0 auto; }
+  .composer-bar-left { flex: 1 1 auto; min-width: 0; }
+  .composer-bar-right { flex: 0 0 auto; }
 }

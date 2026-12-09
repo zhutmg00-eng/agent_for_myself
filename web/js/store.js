@@ -438,7 +438,7 @@ export async function loadDm(botId) {
   return msgs;
 }
 
-export async function sendDmMessage(botId, content, projectId = undefined) {
+export async function sendDmMessage(botId, content, projectId = undefined, thinkingLevel) {
   const text = String(content || "").trim();
   if (!botId || !text) return;
   if (!state.dmMessages[botId]) state.dmMessages[botId] = [];
@@ -458,7 +458,7 @@ export async function sendDmMessage(botId, content, projectId = undefined) {
   state.dmMessages[botId].push(optimistic);
   emit();
   try {
-    await api.dmSay(botId, text, projectId);
+    await api.dmSay(botId, text, projectId, thinkingLevel);
   } catch (err) {
     optimistic.pending = false;
     optimistic.failed = true;
@@ -901,7 +901,7 @@ export function closeInspector() {
   emit();
 }
 
-export async function sendRoomMessage(roomId, content) {
+export async function sendRoomMessage(roomId, content, thinkingLevel) {
   const text = String(content || "").trim();
   if (!text) return;
   state.activity[roomId] = state.activity[roomId] || newActivity();
@@ -915,7 +915,7 @@ export async function sendRoomMessage(roomId, content) {
   markRoomUpdated(roomId);
   emit();
   try {
-    await api.say(roomId, text);
+    await api.say(roomId, text, thinkingLevel);
   } catch (err) {
     optimistic.pending = false;
     optimistic.failed = true;
@@ -928,7 +928,7 @@ export async function sendRoomMessage(roomId, content) {
   }
 }
 
-export async function submitChief(prompt) {
+export async function submitChief(prompt, thinkingLevel) {
   const text = String(prompt || "").trim();
   if (!text || state.chief.active) return;
   state.chief.active = true;
@@ -940,7 +940,7 @@ export async function submitChief(prompt) {
   });
   emit();
   try {
-    const res = await api.submitTask(text);
+    const res = await api.submitTask(text, thinkingLevel);
     state.chief.ticketId = res.ticket_id;
     state.chief.threadId = res.thread_id;
   } catch (err) {
@@ -1550,6 +1550,7 @@ export function applyEvent(evt) {
       return;
     }
     case "router.synthesis_completed": {
+      if (payload?.error) state.chief.messages.push({ id: uid("e"), type: "msg", speaker: "system", content: String(payload.error), error: true, ts: new Date().toISOString() });
       const summary = String(payload?.summary || "");
       const text = state.chief.streamText || summary;
       if (text) {

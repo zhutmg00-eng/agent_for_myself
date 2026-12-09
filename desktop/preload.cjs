@@ -26,6 +26,7 @@ const windowControls = {
   minimize: () => ipcRenderer.send('win:minimize'),
   maximizeToggle: () => ipcRenderer.send('win:maximize-toggle'),
   close: () => ipcRenderer.send('win:close'),
+  pickWorkspaceFolder: () => ipcRenderer.invoke('workspace:pick-folder'),
   openDataDir: () => ipcRenderer.invoke('app:open-data'),
   openLog: () => ipcRenderer.invoke('app:open-log'),
 };

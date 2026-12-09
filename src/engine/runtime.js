@@ -298,6 +298,7 @@ export function buildModelsJson(models, gatewayUrl = GATEWAY_URL) {
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       };
       if (m.compat) entry.compat = m.compat;
+      if (m.thinkingLevelMap) entry.thinkingLevelMap = m.thinkingLevelMap;
       if (transport.api !== "openai-completions") {
         entry.api = transport.api;
         entry.baseUrl = transport.baseUrl;
@@ -391,12 +392,20 @@ function withProviderCompatibility(model, config) {
   const { provider, gatewayUrl, loopback, apiKey } = config;
   if (model.api !== "openai-completions" || provider === "openai" ||
       (provider === "custom" && loopback && !apiKey) || new URL(gatewayUrl).origin === "https://api.openai.com") return model;
+  // Only apply this vendor contract to models the official catalog documents, never to a custom gateway by name.
+  // https://api-docs.deepseek.com/guides/thinking_mode/ ; https://api-docs.deepseek.com/quick_start/pricing/
+  const deepSeekEffort = provider === "deepseek" && ["deepseek-flash", "deepseek-v4-flash",
+    "deepseek-v4-flash-vision-exp", "deepseek-v4-pro"].includes(model.id);
   return {
     ...model,
+    ...(deepSeekEffort ? { reasoning: true,
+      thinkingLevelMap: { minimal: "low", low: "low", medium: "high", high: "high", xhigh: "high", max: "max" },
+    } : {}),
     compat: {
       supportsStore: false, supportsDeveloperRole: false,
       maxTokensField: provider === "groq" ? "max_completion_tokens" : "max_tokens",
-      supportsReasoningEffort: ["openrouter", "groq"].includes(provider),
+      supportsReasoningEffort: deepSeekEffort || ["openrouter", "groq"].includes(provider),
+      ...(deepSeekEffort ? { thinkingFormat: "deepseek" } : {}),
     },
   };
 }

@@ -783,6 +783,8 @@ async function runDiagnostics(wc) {
 
 /* --------------------------------------------------------------------- IPC */
 
+require('./workspace-picker.cjs')({ ipcMain, dialog, getWindow: () => mainWindow, getUrl: () => SERVER_URL, defaultPath: () => DATA_ROOT });
+
 ipcMain.on('fusion:info', (event) => {
   event.returnValue = {
     isElectron: true,

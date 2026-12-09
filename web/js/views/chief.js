@@ -1,3 +1,4 @@
+import { chatEffortMarkup, readChatEffort } from "../chat-effort.js";
 /* Chief — direct conversation with the router. */
 
 import { state, subscribe, submitChief, refreshContext } from "../store.js";
@@ -41,6 +42,7 @@ export class ChiefView {
             <div class="composer-bar">
               <div class="composer-bar-left">
                 ${modelPickerMarkup("c-model")}
+                ${chatEffortMarkup()}
               </div>
               <span class="composer-hint"><kbd>Enter</kbd> 发送 · <kbd>Shift+Enter</kbd> 换行</span>
               <div class="composer-bar-right">
@@ -118,7 +120,7 @@ export class ChiefView {
     this.el.send.disabled = true;
     this.userScrolled = false;
     try {
-      await submitChief(text);
+      await submitChief(text, readChatEffort(this.root));
     } catch (err) {
       toast(`提交失败：${err.message}`, "error");
       if (!input.value) {

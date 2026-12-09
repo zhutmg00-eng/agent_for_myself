@@ -181,7 +181,7 @@ export const api = {
   taskArtifactUrl: (roomId, fileId) =>
     `/api/workbench/tasks/${encodeURIComponent(roomId)}/artifacts/${encodeURIComponent(fileId)}/download`,
   updateRoom: (id, payload) => request(`/api/rooms/${encodeURIComponent(id)}`, { method: "PUT", body: payload }),
-  say: (id, content) => request(`/api/rooms/${encodeURIComponent(id)}/say`, { method: "POST", body: { content }, timeout: 60000 }),
+  say: (id, content, thinkingLevel) => request(`/api/rooms/${encodeURIComponent(id)}/say`, { method: "POST", body: { content, thinking_level: thinkingLevel }, timeout: 60000 }),
   abortRoom: (id, roundId) => request(`/api/rooms/${encodeURIComponent(id)}/abort`, {
     method: "POST", body: { round_id: roundId ?? null }, timeout: 8000,
   }),
@@ -235,7 +235,7 @@ export const api = {
     request(`/api/memory/search?q=${encodeURIComponent(q || "")}&limit=${encodeURIComponent(limit)}`, { timeout: 8000 }),
   deleteMemory: (id) => request(`/api/memory/${encodeURIComponent(id)}`, { method: "DELETE", timeout: 8000 }),
 
-  submitTask: (prompt) => request("/api/task", { method: "POST", body: { prompt } }),
+  submitTask: (prompt, thinkingLevel) => request("/api/task", { method: "POST", body: { prompt, thinking_level: thinkingLevel } }),
   tickets: () => request("/api/tickets"),
   threads: () => request("/api/threads"),
   threadEvents: (threadId, afterSeq = 0, limit = 2000) =>
@@ -280,10 +280,10 @@ export const api = {
   dms: () => request("/api/dms", { timeout: 8000 }),
   dmMessages: (botId, limit = 200) =>
     request(`/api/dm/${encodeURIComponent(botId)}/messages?limit=${encodeURIComponent(limit)}`, { timeout: 10000 }),
-  dmSay: (botId, content, projectId) =>
+  dmSay: (botId, content, projectId, thinkingLevel) =>
     request(`/api/dm/${encodeURIComponent(botId)}/say`, {
       method: "POST",
-      body: { content, ...(projectId !== undefined ? { project_id: projectId } : {}) },
+      body: { content, thinking_level: thinkingLevel, ...(projectId !== undefined ? { project_id: projectId } : {}) },
       timeout: 60000,
     }),
   dmSetProject: (botId, projectId) =>

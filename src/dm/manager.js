@@ -336,7 +336,7 @@ export class DirectChatManager {
   }
 
   /** Send a 1v1 user message; persists immediately and executes assistant turn asynchronously or awaited. */
-  say(botId, content, { projectId = undefined, wait = false } = {}) {
+  say(botId, content, { projectId = undefined, wait = false, thinkingLevel } = {}) {
     const id = String(botId || "").trim();
     const text = String(content ?? "").trim();
     if (!id) throw Object.assign(new Error("bot_id is required"), { status: 400 });
@@ -359,7 +359,7 @@ export class DirectChatManager {
     const prev = this._queues.get(id) || Promise.resolve();
     const job = prev
       .catch(() => {})
-      .then(() => this._executeTurn(id, text, project))
+      .then(() => this._executeTurn(id, text, project, thinkingLevel))
       .catch((err) => {
         log.error(`dm turn crashed for ${id}:`, err?.message || err);
         return null;
@@ -431,7 +431,7 @@ export class DirectChatManager {
     return appendDeferredReminderToPrompt(parts.join("\n\n"), deferred);
   }
 
-  async _executeTurn(botId, userText, project) {
+  async _executeTurn(botId, userText, project, thinkingLevel) {
     const runner = this.runnerFor(botId);
     const controller = new AbortController();
     this._activeControllers.set(botId, controller);
@@ -450,6 +450,7 @@ export class DirectChatManager {
       const prompt = this._buildPrompt(botId, userText, project);
       result = await runner.run({
         prompt,
+        thinkingLevel,
         signal: controller.signal,
         onToolEvent: (evt) => {
           if (!evt) return;

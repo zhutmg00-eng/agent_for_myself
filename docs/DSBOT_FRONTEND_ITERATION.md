@@ -9,3 +9,11 @@ Reference: [DS Bot desktop navigation](https://github.com/Fei-Craft/DS-Bot/blob/
 3. Verify handoffs: record the authenticated assigning member when provided, show a sender-to-recipient arrow only for recorded attribution, and label older entries with no sender. Test real event replay and live SSE in a local fixture; validate keyboard dismissal. The narrow preview exposed a strip of disabled background; fill the viewport width below 600px.
 
 The browser runner is `node scripts/smoke_dsbot_frontend.mjs`, using isolated SQLite data with no provider traffic. `AF_SMOKE_OUT` can be set to a local screenshot folder. The desktop check launches the actual Windows package separately with isolated data.
+
+## Windows folder picker and effort in chat
+
+The prior trial split off before the native folder picker was integrated. In the desktop project dialog, “选择文件夹…” now invokes Electron's native open-directory picker through the local top-frame bridge. A cancelled selection leaves the existing input unchanged. After confirming the binding, the dialog closes and the project remains selected after restart. The browser keeps its in-app directory picker.
+
+Chief, direct chat, and group/task replies now expose “思考强度” next to the composer. The selected value travels with the new turn rather than changing the persistent model setting; it is restored after success, failure, or abort. Unsupported explicit levels report an error instead of being silently ignored. DeepSeek remains the default model.
+
+Validation: run `node --test tests/chat_effort.test.mjs` for scoped effort, real SDK serialization against an intercepted DeepSeek HTTP request, and the three local HTTP paths. After building the Windows portable package, `node --test tests/chat_desktop_smoke.mjs` checks the Electron bridge with supplied cancel/selection results and the rendered controls. It does not exercise selection inside a visible operating-system dialog.

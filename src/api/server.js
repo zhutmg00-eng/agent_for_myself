@@ -55,6 +55,12 @@ import { acceptableModelId, verifyProviderCompletion } from "../engine/provider_
 import { checkedApiKey, createProviderVault } from "../provider_credentials.js";
 import { CONTEXT_EVENT_LIMIT, roomContextReport } from "../rooms/context_monitor.js";
 import { DirectChatManager } from "../dm/manager.js";
+import { validateTaskEffort } from "../engine/task_effort.js";
+
+function readChatEffort(body) {
+  try { return validateTaskEffort(body.thinking_level); }
+  catch (err) { throw Object.assign(err, { status: 400 }); }
+}
 import {
   validateProjectDir,
   detectGitBranch,
@@ -2429,7 +2435,7 @@ async function createRoom(app, body) {
   return { status: 201, body: out };
 }
 
-async function roomSay(app, roomId, content) {
+async function roomSay(app, roomId, content, thinkingLevel) {
   // CONTRACT §E24: content is validated *before* the room lookup.
   if (typeof content !== "string" || !content.trim()) {
     return { status: 400, body: { error: "content is required" } };
@@ -2443,11 +2449,11 @@ async function roomSay(app, roomId, content) {
   if (room.settings?.workbench) {
     // A task has one foreground run. Check and queue it before acknowledging
     // the request, so simultaneous sends get a clear conflict response.
-    return { status: 200, body: await room.say({ speaker: "user", content }) };
+    return { status: 200, body: await room.say({ speaker: "user", content, thinkingLevel }) };
   }
   // Fire-and-forget: the round runs in the background and is observable via SSE.
   Promise.resolve()
-    .then(() => room.say({ speaker: "user", content }))
+    .then(() => room.say({ speaker: "user", content, thinkingLevel }))
     .catch((err) => log.error("room.say failed:", roomId, errorMessage(err)));
   return { status: 200, body: { status: "accepted", room_id: roomId } };
 }
@@ -2761,7 +2767,7 @@ async function markTicketFailure(app, ticket, message) {
   }
 }
 
-async function runChiefForTicket(app, ticket, prompt) {
+async function runChiefForTicket(app, ticket, prompt, thinkingLevel) {
   if (typeof app.runChief !== "function") {
     await markTicketFailure(app, ticket, "chief runtime unavailable");
     return;
@@ -2779,7 +2785,9 @@ async function runChiefForTicket(app, ticket, prompt) {
       thread_id: ticket.thread_id,
       ticket_id: ticket.id,
       publishTaskEvents: false,
+      thinkingLevel,
     });
+    if (result?.error) throw new Error(result.error);
     const text = typeof result === "string" ? result : result?.text || result?.summary || "";
     const threadId = (typeof result === "object" && result?.thread_id) || ticket.thread_id;
     app.store?.updateTicket?.(ticket.id, {
@@ -2806,7 +2814,7 @@ async function runChiefForTicket(app, ticket, prompt) {
   }
 }
 
-function submitTask(app, prompt) {
+function submitTask(app, prompt, thinkingLevel) {
   const ticketId = `tk_${crypto.randomBytes(6).toString("hex")}`;
   const threadId = `chief:${crypto.randomBytes(6).toString("hex")}`;
   const now = isoNow();
@@ -2835,7 +2843,7 @@ function submitTask(app, prompt) {
     )
     .catch((err) => log.debug("task.submitted publish failed:", errorMessage(err)));
   setImmediate(() => {
-    runChiefForTicket(app, ticket, prompt).catch((err) => log.error("chief task crashed:", errorMessage(err)));
+    runChiefForTicket(app, ticket, prompt, thinkingLevel).catch((err) => log.error("chief task crashed:", errorMessage(err)));
   });
   return { ticket_id: ticketId, thread_id: threadId };
 }
@@ -3491,6 +3499,7 @@ async function handleApi(app, req, res, url) {
     try {
       const resPayload = app.dm.say(botId, body.content, {
         projectId: body.project_id !== undefined ? body.project_id : undefined,
+        thinkingLevel: readChatEffort(body),
       });
       return sendJson(res, 200, resPayload);
     } catch (err) {
@@ -3846,7 +3855,7 @@ async function handleApi(app, req, res, url) {
     const roomId = safeDecode(sayMatch[1]);
     if (badPathId(roomId)) return notFound(res, "room not found");
     const body = await readJson(req);
-    const result = await roomSay(app, roomId, body.content);
+    const result = await roomSay(app, roomId, body.content, readChatEffort(body));
     return sendJson(res, result.status, result.body);
   }
 
@@ -3935,7 +3944,7 @@ async function handleApi(app, req, res, url) {
     const body = await readJson(req);
     const prompt = typeof body.prompt === "string" ? body.prompt : "";
     if (!prompt.trim()) return sendJson(res, 400, { error: "prompt is required" });
-    return sendJson(res, 202, submitTask(app, prompt));
+    return sendJson(res, 202, submitTask(app, prompt, readChatEffort(body)));
   }
 
   /* diagnostics (extra, AgentFusion-only) */

@@ -1,3 +1,4 @@
+import { chatEffortMarkup, readChatEffort } from "../chat-effort.js";
 /* Group chat — the flagship surface. */
 
 import { api } from "../api.js";
@@ -324,6 +325,7 @@ export class GroupView {
                   <span class="policy-dot"></span><span class="policy-text">共享全文</span>
                 </span>
                 ${modelPickerMarkup("composer-model")}
+                ${chatEffortMarkup("本轮对话") }
               </div>
               <span class="composer-hint"><kbd>Enter</kbd> 发送 · <kbd>Shift+Enter</kbd> 换行 · <kbd>@</kbd> 提及</span>
               <div class="composer-bar-right">
@@ -663,7 +665,7 @@ export class GroupView {
     });
 
     try {
-      await sendRoomMessage(this.roomId, fullMessage);
+      await sendRoomMessage(this.roomId, fullMessage, readChatEffort(this.root));
     } catch (err) {
       toast(`发送失败：${err.message}`, "error");
       this.el.input.value = text;

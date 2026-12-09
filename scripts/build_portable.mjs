@@ -275,6 +275,7 @@ function preflight() {
     ['src/config.js', path.join(ROOT, 'src', 'config.js')],
     ['desktop/main.cjs', path.join(ROOT, 'desktop', 'main.cjs')],
     ['desktop/preload.cjs', path.join(ROOT, 'desktop', 'preload.cjs')],
+    ['desktop/workspace-picker.cjs', path.join(ROOT, 'desktop', 'workspace-picker.cjs')],
     ['desktop/data-root.cjs', path.join(ROOT, 'desktop', 'data-root.cjs')],
     ['desktop/splash.html', path.join(ROOT, 'desktop', 'splash.html')],
     ['web/index.html', path.join(ROOT, 'web', 'index.html')],
@@ -379,7 +380,7 @@ async function main() {
   const desktopDir = path.join(ROOT, 'desktop');
   const appDesktop = path.join(APP_DIR, 'desktop');
   if (!DRY_RUN) fs.mkdirSync(appDesktop, { recursive: true });
-  for (const name of ['main.cjs', 'data-root.cjs', 'preload.cjs', 'splash.html']) {
+  for (const name of ['main.cjs', 'data-root.cjs', 'workspace-picker.cjs', 'preload.cjs', 'splash.html']) {
     const src = path.join(desktopDir, name);
     if (fs.existsSync(src)) copyFile(src, path.join(appDesktop, name));
   }

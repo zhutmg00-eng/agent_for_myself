@@ -34,6 +34,7 @@ import {
   PrefixCacheTracker,
   PrefixReusingCompactor,
 } from "./cache_optimizer.js";
+import { scopeTaskEffort } from "./task_effort.js";
 import { supportsPromptCacheKey } from "./provider_config.js";
 import {
   FileReadTracker,
@@ -697,7 +698,7 @@ export class BotRunner {
 
   /**
    * Run one turn for this bot.
-   * @param {{prompt:string, signal?:AbortSignal, onToolEvent?:Function}} input
+   * @param {{prompt:string, signal?:AbortSignal, onToolEvent?:Function, thinkingLevel?:string}} input
    * @returns {Promise<{text:string, usage:object, ms:number, toolsUsed:string[], error?:string, aborted?:boolean}>}
    */
   async run(input = {}) {
@@ -716,7 +717,7 @@ export class BotRunner {
     }
   }
 
-  async _runTurn({ prompt, signal, onToolEvent, reminders = [] } = {}) {
+  async _runTurn({ prompt, signal, onToolEvent, reminders = [], thinkingLevel } = {}) {
     const startedAt = Date.now();
     const deferred = [
       ...this._pendingReminders.splice(0),
@@ -746,10 +747,17 @@ export class BotRunner {
       return { text: "", usage, ms: 0, toolsUsed, toolResults: [], aborted: true, error: abortReason };
     }
 
-    let session;
+    let session, effort;
     try {
       this.turnCount += 1;
       session = await this.ensureSession();
+      signal?.throwIfAborted();
+      try { effort = scopeTaskEffort(session, thinkingLevel); }
+      catch (err) {
+        if (session === this.session) this.resetSession();
+        throw err;
+      }
+      if (effort && effort.details.status !== "configured") throw new Error("当前模型不支持所选思考强度。请选择其他档位或默认。");
       await this._publish("turn_started", { member: this.botId, room_id: this.roomId, turn: this.turnCount });
       emit({ type: "start", member: this.botId });
 
@@ -862,6 +870,7 @@ export class BotRunner {
       if (signal) signal.addEventListener("abort", onAbort, { once: true });
 
       try {
+        signal?.throwIfAborted();
         const pending = session.prompt(promptText);
         if (pending && typeof pending.then === "function") await pending;
       } finally {
@@ -903,6 +912,13 @@ export class BotRunner {
         if (!error) error = abortReason;
       }
       log.error(`${this.botId} turn failed: ${error}`);
+    } finally {
+      try { effort?.restore(); }
+      catch (err) {
+        // Never reuse a session stuck at an override. A fresh session inherits the member's normal setting.
+        if (session === this.session) this.resetSession();
+        error ||= `恢复成员思考强度失败：${err.message || err}`;
+      }
     }
 
     const endedAt = Date.now();
@@ -914,6 +930,7 @@ export class BotRunner {
       usage,
       ms,
       telemetry,
+      ...(effort ? { task_effort: effort.details } : {}),
       toolsUsed,
       toolResults,
       error: error || undefined,

@@ -979,7 +979,7 @@ export class Room {
   }
 
   /** Append a user message and schedule a round (does not block on the round). */
-  async say({ speaker = "user", content } = {}) {
+  async say({ speaker = "user", content, thinkingLevel } = {}) {
     const text = String(content ?? "").trim();
     if (!text) throw new Error("content is required");
     if (this.settings.workbench && (this.round_running || this.pending_rounds)) {
@@ -1010,7 +1010,7 @@ export class Room {
     this.setWorkbenchState("queued");
     await this.emit("turn_completed", { ...record });
     await this.emit("circuit_breaker_reset", { reset_by: speaker });
-    this.enqueueRound(text);
+    this.enqueueRound(text, thinkingLevel);
     return { status: "accepted", room_id: this.room_id };
   }
 
@@ -1038,9 +1038,9 @@ export class Room {
     return this.abortRound(reason);
   }
 
-  enqueueRound(instruction) {
+  enqueueRound(instruction, thinkingLevel) {
     this._queue = this._queue
-      .then(() => this.runRound({ instruction }))
+      .then(() => this.runRound({ instruction, thinkingLevel }))
       .catch((err) => log.error("round failed", err?.stack || err));
     return this._queue;
   }
@@ -1090,7 +1090,7 @@ export class Room {
 
   /* ----------------------------------------------------------------- round */
 
-  async runRound({ instruction, turnTimeoutMs } = {}) {
+  async runRound({ instruction, turnTimeoutMs, thinkingLevel } = {}) {
     const roundId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     this.last_round_id = roundId;
     this.round_running += 1;
@@ -1267,6 +1267,7 @@ export class Room {
           result = await Promise.race([
             runner.run({
               prompt: memberInstruction,
+              thinkingLevel,
               signal: controller.signal,
               onToolEvent: () => {},
             }),

@@ -17,6 +17,7 @@ function formatBytes(n) {
 }
 
 export function openProjectModal({ onActivated } = {}) {
+  const nativePicker = window.fusionDesktop?.pickWorkspaceFolder;
   let browsePath = "";
   let browseOpen = false;
   let browseData = null;
@@ -90,10 +91,10 @@ export function openProjectModal({ onActivated } = {}) {
   };
 
   openModal(`
-    <div class="modal modal-lg" role="dialog" aria-modal="true" id="project-modal">
+    <div class="modal modal-lg" role="dialog" aria-modal="true" id="project-modal" aria-labelledby="project-modal-title">
       <div class="modal-head">
         <div>
-          <h2>项目管理 · 工作目录绑定</h2>
+          <h2 id="project-modal-title">项目工作目录</h2>
         <p>绑定本地代码仓或资料目录，作为相关群聊和私聊的默认工作目录。</p>
         </div>
         <span class="spacer"></span>
@@ -119,7 +120,7 @@ export function openProjectModal({ onActivated } = {}) {
             <label for="proj-path">本地目录路径</label>
             <div class="proj-path-row">
               <input class="input is-mono" id="proj-path" placeholder="输入绝对路径，例如 /workspace/my-project" spellcheck="false">
-              <button class="btn sm" type="button" id="proj-browse-btn">${ICONS.folderOpen} 浏览目录</button>
+              <button class="btn sm" type="button" id="proj-browse-btn">${ICONS.folderOpen} ${nativePicker ? "选择文件夹…" : "浏览目录"}</button>
             </div>
           </div>
           <div id="proj-browser-slot"></div>
@@ -239,7 +240,20 @@ export function openProjectModal({ onActivated } = {}) {
       $$("[data-close]", root).forEach((b) => b.addEventListener("click", closeModal));
       bindListActions();
 
-      $("#proj-browse-btn", root)?.addEventListener("click", () => {
+      $("#proj-browse-btn", root)?.addEventListener("click", async (event) => {
+        if (nativePicker) {
+          const button = event.currentTarget;
+          button.disabled = true;
+          try {
+            const selected = await nativePicker();
+            if (selected && button.isConnected) $("#proj-path", root).value = selected;
+          } catch {
+            if (button.isConnected) toast("打不开系统文件夹窗口。可以直接输入目录路径。", "error");
+          } finally {
+            if (button.isConnected && !button.closest("[inert]")) { button.disabled = false; button.focus({ preventScroll: true }); }
+          }
+          return;
+        }
         if (browseOpen) {
           browseOpen = false;
           redrawBrowser();
@@ -276,6 +290,7 @@ export function openProjectModal({ onActivated } = {}) {
           browseOpen = false;
           redrawBrowser();
           redrawList();
+          closeModal();
           if (onActivated) onActivated(created);
         } catch (err) {
           toast(`绑定失败：${err.message}`, "error");

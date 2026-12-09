@@ -1,3 +1,4 @@
+import { chatEffortMarkup, readChatEffort } from "../chat-effort.js";
 /* Direct Message (1-on-1 Private Chat) + Bot Profile Dossier workbench. */
 
 import {
@@ -277,6 +278,7 @@ export class BotView {
               <div class="composer-box" id="dm-composer-box">
                 <textarea class="composer-input" id="dm-input" rows="1" aria-label="写给 ${escapeAttr(p.name)} 的消息" placeholder="写下要处理的工作…">${escapeHtml(this.draft)}</textarea>
                 <div class="composer-bar">
+                  ${chatEffortMarkup()}
                   <span class="composer-hint"><kbd>Enter</kbd> 发送 <kbd>Shift+Enter</kbd> 换行</span>
                   <span class="spacer"></span>
                   <button class="btn xs danger" type="button" id="dm-stop" hidden>${ICONS.stop} 停止</button>
@@ -515,7 +517,7 @@ export class BotView {
       autoGrow();
       this.isLatched = true;
       try {
-        await sendDmMessage(this.botId, text);
+        await sendDmMessage(this.botId, text, undefined, readChatEffort(this.root));
       } catch (err) {
         if (!input.value) {
           input.value = text;

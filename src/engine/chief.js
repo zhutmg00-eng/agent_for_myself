@@ -1,3 +1,4 @@
+import { scopeTaskEffort } from "./task_effort.js";
 /**
  * Chief (单聊总控) — the free-form "one human ↔ one agent" surface.
  *
@@ -441,8 +442,12 @@ export class ChiefRunner {
 
     let unsubscribe = null;
     let session = null;
+    let effort;
     try {
       session = await this.ensureSession();
+      input.signal?.throwIfAborted();
+      effort = scopeTaskEffort(session, input.thinkingLevel);
+      if (effort && effort.details.status !== "configured") throw new Error("当前模型不支持所选思考强度。请选择其他档位或默认。");
       unsubscribe = session.subscribe((event) => {
         try {
           const type = event?.type;
@@ -505,6 +510,8 @@ export class ChiefRunner {
       error = String(err?.message || err);
       log.error(`chief turn failed: ${error}`);
     } finally {
+      try { effort?.restore(); }
+      catch (err) { this.dispose(); error ||= String(err.message || err); }
       finishFlush();
       try {
         unsubscribe?.();

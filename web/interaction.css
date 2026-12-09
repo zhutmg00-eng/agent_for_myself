@@ -131,3 +131,20 @@
 @media (max-width: 600px) {
   .task-layout .task-detail-panel.is-expanded { width: 100%; }
 }
+
+/* The per-turn setting sits alongside the model instead of in global settings. */
+.chat-effort {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 34px;
+  padding: 0 7px; border: 1px solid var(--line); border-radius: 9px;
+  background: var(--surface); color: var(--text-2); white-space: nowrap;
+  font-size: 12px; flex: none;
+}
+.chat-effort select {
+  align-self: stretch; min-width: 52px; background: var(--surface); color: var(--text);
+  border: 0; font: inherit; font-weight: 600; cursor: pointer;
+}
+.chat-effort select:focus-visible { outline: 2px solid var(--data); outline-offset: 1px; }
+@media (max-width: 660px) {
+  .composer-bar { flex-wrap: wrap; }
+  .chat-effort { min-height: 40px; }
+}

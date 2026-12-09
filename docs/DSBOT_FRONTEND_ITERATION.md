@@ -64,3 +64,8 @@ Selective integration from `agentfusion/quality-loop` into `agentfusion/dsbot-re
   - Real interactive OS file-picker dialog clicking by hand in the visible Windows desktop window.
   - Real billed direct-API verification with user-supplied provider accounts (DeepSeek, OpenAI, Gemini, Anthropic, GLM, OpenCode) if live upstream parity is required beyond the intercepted SDK boundary tests.
   - Deciding whether to bump version beyond `0.3.5`, replace the installed desktop directory/shortcut, merge branches, and publish a GitHub Release.
+
+### Release 0.3.6 — 2026-12-09
+
+- Added pure-Node offline `grep` / `find` fallbacks (`src/engine/local_search.js`), graceful `read` (directory/EOF) and `ls` (file) fallbacks, and expanded room/memory/skill argument repairs (`src/engine/tool_accuracy.js`, `tests/tool_resilience.test.mjs`) so built-in search tools work on Windows under `PI_OFFLINE=1` without external `rg`/`fd` binaries.
+- Bumped package version to `0.3.6` for Windows desktop deployment and GitHub Release `v0.3.6`.

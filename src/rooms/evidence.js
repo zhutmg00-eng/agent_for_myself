@@ -392,7 +392,14 @@ export function createEvidence({ store, now = () => Date.now() } = {}) {
     return { ...counts, total: counts.observed + counts.prepared + counts.mismatch };
   }
 
-  return { record, get, list, summary };
+  // Transcript pages need only statuses, including archived records beyond list's cap.
+  function listStatuses({ roomId, firstSeq, lastSeq }) {
+    return store.prepare(
+      "SELECT message_seq, status FROM ev_records WHERE room_id = ? AND message_seq BETWEEN ? AND ?",
+    ).all(requireRoomId(roomId), requireSeq(firstSeq), requireSeq(lastSeq));
+  }
+
+  return { record, get, list, listStatuses, summary };
 }
 
 export default createEvidence;

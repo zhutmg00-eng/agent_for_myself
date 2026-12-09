@@ -1401,12 +1401,19 @@ function normalizeMessage(row) {
   };
 }
 
-/**
- * E21. The store exposes `listRoomMessages(roomId, limit)`, so fetch all and
- * apply CONTRACT after_seq/limit slicing in memory (per-room seq is monotonic).
- */
 function listRoomMessages(app, roomId, { afterSeq = 0, limit = 500 } = {}) {
-  const fn = app.store?.listRoomMessages;
+  if (limit === 0) return [];
+  const store = app.store;
+  if (limit >= 0 && typeof store?.listRoomMessagePage === "function") {
+    try {
+      return store.listRoomMessagePage(roomId, { afterSeq, limit }).map(normalizeMessage);
+    } catch (err) {
+      log.warn("listRoomMessagePage failed:", roomId, errorMessage(err));
+      return [];
+    }
+  }
+  // Legacy store adapters are still supported.
+  const fn = store?.listRoomMessages;
   if (typeof fn !== "function") return [];
   let rows = null;
   try {
@@ -3767,10 +3774,11 @@ async function handleApi(app, req, res, url) {
     let evidenceBySeq = new Map();
     try {
       const evidence = getRoomObject(app, roomId)?.evidenceStore;
-      if (evidence) {
-        for (const rec of evidence.list({ roomId, limit: 1000 })) {
-          evidenceBySeq.set(Number(rec.message_seq), rec.status);
-        }
+      if (evidence && messages.length) {
+        const records = typeof evidence.listStatuses === "function"
+          ? evidence.listStatuses({ roomId, firstSeq: messages[0].seq, lastSeq: messages.at(-1).seq })
+          : evidence.list({ roomId, limit: 1000 });
+        for (const rec of records) evidenceBySeq.set(Number(rec.message_seq), rec.status);
       }
     } catch (err) {
       log.warn("evidence lookup for messages failed:", roomId, errorMessage(err));

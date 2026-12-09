@@ -62,6 +62,8 @@ CREATE TABLE IF NOT EXISTS pending_notices(
   created_at TEXT,
   drained_at TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_notices_pending_room
+  ON pending_notices(parent_room_id) WHERE drained_at IS NULL;
 CREATE TABLE IF NOT EXISTS events(
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   ts REAL,
@@ -413,6 +415,15 @@ export class Store {
     );
     this.touchRoom(id);
     return { room_id: id, seq, speaker: speaker ?? "system", content: content ?? "", kind, ts: stamp };
+  }
+
+  // HTTP history is head-first / after a cursor; context assembly still needs newest N.
+  listRoomMessagePage(roomId, { afterSeq = 0, limit = 500 } = {}) {
+    if (limit === 0) return [];
+    const id = String(roomId);
+    return afterSeq > 0
+      ? this.prepare("SELECT seq,speaker,content,kind,ts FROM room_messages WHERE room_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?").all(id, afterSeq, limit)
+      : this.prepare("SELECT seq,speaker,content,kind,ts FROM room_messages WHERE room_id = ? ORDER BY seq ASC LIMIT ?").all(id, limit);
   }
 
   listRoomMessages(roomId, limit = 500) {

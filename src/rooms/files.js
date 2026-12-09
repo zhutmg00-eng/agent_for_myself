@@ -156,6 +156,26 @@ export class FileSpace {
     };
   }
 
+  _roomFileIdHint(fileId) {
+    const input = String(fileId).toLowerCase();
+    if (!/^[0-9a-f]{7,9}$/.test(input)) return null;
+    let near = null;
+    for (const { file_id: id } of this.store.listRoomFiles?.(this.roomId) || []) {
+      if (typeof id !== "string" || !/^[0-9a-f]{8}$/.test(id)) continue;
+      let first = 0;
+      while (first < input.length && input[first] === id[first]) first++;
+      const restMatches = input.length === id.length
+        ? input.slice(first + 1) === id.slice(first + 1)
+        : input.length > id.length
+          ? input.slice(first + 1) === id.slice(first)
+          : input.slice(first) === id.slice(first + 1);
+      if (!restMatches) continue;
+      if (near !== null && near !== id) return null;
+      near = id;
+    }
+    return near;
+  }
+
   /**
    * Bounded agent-facing read, independent of the full preview/download.
    * Coordinates are 1-based; columns count Unicode code points.
@@ -163,7 +183,12 @@ export class FileSpace {
    */
   readPage({ fileId, startLine = 1, lineCount = 60, startColumn = 1, contains = "" } = {}) {
     const rec = this.store.getRoomFile(this.roomId, fileId);
-    if (!rec) throw new Error("file_id not found: " + fileId);
+    if (!rec) {
+      const hint = this._roomFileIdHint(fileId);
+      const recovery = hint ? `\nVerify file_id=${hint} and retry with the exact ID. No file was read.`
+        : "\nUse room_file_list to find the exact file_id. No file was read.";
+      throw Object.assign(new Error("file_id not found: " + fileId + recovery), { code: "ROOM_FILE_ID_NOT_FOUND" });
+    }
     const { abs } = this.absPath(rec.path);
     const stat = fs.statSync(abs);
     if (!stat.isFile()) throw new Error("不是普通文件：" + rec.path);

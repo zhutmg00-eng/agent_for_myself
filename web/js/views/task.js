@@ -231,10 +231,13 @@ export class TaskView {
       const focus = this.panel.contains(document.activeElement) ? document.activeElement.dataset.taskTab : null;
       const scroll = this.panel.querySelector(".task-detail-scroll")?.scrollTop || 0;
       const sameTab = this.renderedTab === tab;
+      const issuesOpen = sameTab && this.panel.querySelector(".task-tool-issues")?.open;
       this.renderedTab = tab;
       this.panelMarkup = content;
       this.panel.innerHTML = content;
       if (sameTab) this.panel.querySelector(".task-detail-scroll").scrollTop = scroll;
+      const issues = this.panel.querySelector(".task-tool-issues");
+      if (issuesOpen && issues) issues.open = true;
       const latest = messages.findLast(entry => entry.type === "assign");
       if (tab === "progress" && latest?.live && latest.id !== this.lastHandoff) {
         this.lastHandoff = latest.id;
@@ -248,10 +251,19 @@ export class TaskView {
   }
 
   runtimeHTML() {
-    const { cache, members = [], tool_calls: tools, truncated, event_limit: limit } = this.runtime || {};
+    const { cache, members = [], tool_calls: tools, tool_diagnostics: diagnostics, truncated, event_limit: limit } = this.runtime || {};
     const number = (value) => Number.isFinite(value) ? new Intl.NumberFormat("zh-CN").format(value) : "—";
     const percent = (value) => Number.isFinite(value) ? `${new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 }).format(value)}%` : "—";
     const row = (label, value) => `<div><dt>${label}</dt><dd>${value}</dd></div>`;
+    const issues = Array.isArray(diagnostics) ? diagnostics.slice(0, 12) : [];
+    const recentIssues = issues.length ? `<details class="task-tool-issues">
+      <summary>最近工具异常（${issues.length}）</summary>
+      <ul>${issues.map((issue) => {
+        const actor = issue.actor ? profileFor(issue.actor, state.botsById[issue.actor]).name : "未知成员";
+        const label = issue.outcome === "blocked" ? "被拦截" : "失败";
+        return `<li><div><strong>${escapeHtml(issue.tool || "未知工具")}</strong><small>${escapeHtml(actor)}${Number.isSafeInteger(issue.turn) ? ` · 第 ${issue.turn} 轮` : ""}</small></div><span>${label}</span></li>`;
+      }).join("")}</ul>
+    </details>` : "";
     const warning = this.runtimeFailed ? `<p class="task-notice task-runtime-notice" role="status">读取失败${this.runtime ? "，显示上一次的数据。" : "。"} <button class="task-link" type="button" data-task-action="runtime-retry">重试</button></p>` : "";
     return `<h2>模型上下文</h2>
       ${warning}
@@ -277,7 +289,7 @@ export class TaskView {
       </dl>
       <p class="task-runtime-caption">仅统计此任务中由模型网关返回的缓存计数。未上报不等于未命中。${truncated ? ` 当前展示最近 ${number(limit)} 条运行事件。` : ""}</p>
       <h2>工具调用</h2>
-      <dl class="task-runtime-ledger">${row("总计", number(tools?.total))}${row("失败 / 拦截", `${number(tools?.failed)} / ${number(tools?.blocked)}`)}</dl>`;
+      <dl class="task-runtime-ledger">${row("总计", number(tools?.total))}${row("失败 / 拦截", `${number(tools?.failed)} / ${number(tools?.blocked)}`)}</dl>${recentIssues}`;
   }
 
   progressHTML(room, status) {

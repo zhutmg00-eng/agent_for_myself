@@ -307,7 +307,7 @@ test("Challenger Edge 2: Mid-Turn Abort via abortRound() Halts Execution and Cle
 test("Challenger Edge 3: Repetitive Structured Text Loop Interception & Circuit Breaker Tripping", async () => {
   const { room, seen, roomId } = await makeEdgeRoom({
     name: "edge_repetitive_structured",
-    members: ["bot_alpha", "bot_beta", "bot_gamma"],
+    members: ["bot_alpha", "bot_beta", "bot_gamma", "bot_delta"],
     roomSettings: {
       base_relay_limit: 10,
       max_chatter_relays: 2, // Breaker trips after 2 consecutive chatter turns
@@ -360,14 +360,12 @@ test("Challenger Edge 3: Repetitive Structured Text Loop Interception & Circuit 
   assert.equal(duplicateProgress.reason, "no_progress_chatter");
 
   // Step 2: Multi-member repetitive loop execution in Room
-  let gammaExecuted = false;
+  const observedMembers = [];
   room.runnerFor = (botId) => {
-    if (botId === "bot_gamma") {
-      gammaExecuted = true;
-    }
+    observedMembers.push(botId);
     return {
       run: async () => ({
-        text: structuredRepeatedOutput, // Both bot_alpha and bot_beta return identical structured text
+        text: structuredRepeatedOutput, // Every member returns identical structured text.
         toolsUsed: [],
         toolResults: [],
         ms: 10,
@@ -375,7 +373,7 @@ test("Challenger Edge 3: Repetitive Structured Text Loop Interception & Circuit 
     };
   };
 
-  // Run round visiting bot_alpha, bot_beta, bot_gamma
+  // The first unique reply counts as progress; the next two are duplicates.
   await room.runRound({ instruction: "Generate implementation report" });
 
   // 1. Verify chatter limit tripped event emitted
@@ -389,11 +387,11 @@ test("Challenger Edge 3: Repetitive Structured Text Loop Interception & Circuit 
     "consecutive_stagnant must reach max_chatter_relays threshold (2)",
   );
 
-  // 2. Verify breaker halted round: bot_gamma never executed
-  assert.equal(
-    gammaExecuted,
-    false,
-    "Circuit breaker must halt round immediately, preventing bot_gamma from executing",
+  // 2. Halt after two real duplicates; do not start bot_delta.
+  assert.deepEqual(
+    observedMembers,
+    ["bot_alpha", "bot_beta", "bot_gamma"],
+    "Circuit breaker must stop before the fourth member, not before the second duplicate",
   );
 
   // 3. Verify system notices logged chatter breaker

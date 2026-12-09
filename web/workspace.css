@@ -685,6 +685,13 @@ html, body { overflow-x: clip; }
 }
 .task-runtime-ledger dt { color: var(--text-2); }
 .task-runtime-ledger dd { margin: 0; text-align: right; color: var(--text); font-weight: 600; }
+.task-tool-issues { margin-top: 10px; border-top: 1px solid var(--line); }
+.task-tool-issues summary { padding: 8px 0; cursor: pointer; color: var(--text-2); font-size: 12px; }
+.task-tool-issues ul { margin: 0; padding: 0; list-style: none; }
+.task-tool-issues li { border-top: 1px solid var(--line); display: flex; gap: 10px; align-items: baseline; justify-content: space-between; padding: 7px 0; font-size: 12px; }
+.task-tool-issues li > div { min-width: 0; overflow-wrap: anywhere; }
+.task-tool-issues small { display: block; color: var(--text-3); }
+.task-tool-issues li > span { flex: none; color: var(--text-2); }
 .task-runtime-caption { font-size: 12px; color: var(--text-3); line-height: 1.5; font-variant-numeric: tabular-nums; }
 .task-detail-scroll .task-runtime-caption + h2, .task-context-members + h2 { margin-top: 20px; }
 .task-inspector-scrim { display: none; }

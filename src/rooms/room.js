@@ -1353,6 +1353,9 @@ export class Room {
           break;
         }
 
+        // Compare against prior turns before recording the current fingerprint.
+        const progress = this.evalForwardProgress(result, { botId: nextId });
+
         // Update history fingerprints and tool history
         this._round_turn_fingerprints.push({
           botId: nextId,
@@ -1366,7 +1369,6 @@ export class Room {
         }
 
         // --- Forward Progress Evaluation & Dynamic Extension (Feature 18) ---
-        const progress = this.evalForwardProgress(result, { botId: nextId });
         if (progress.isProgress) {
           this.consecutive_stagnant_turns = 0;
           await this.extendRelayLimit(progress.grant, progress.reason);

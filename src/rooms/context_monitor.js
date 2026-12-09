@@ -19,9 +19,15 @@ export function roomContextReport(roomId, records = [], limit = CONTEXT_EVENT_LI
     return members.get(id);
   }
   function tool(p, event, field) {
-    const id = p.tool_call_id ? `${event.sender}:${p.turn ?? ""}:${p.tool_call_id}` : `event:${event.seq}`;
-    const entry = calls.get(id) || {};
+    const callId = typeof p.tool_call_id === "string" && p.tool_call_id ? p.tool_call_id : null;
+    const turn = Number.isSafeInteger(p.turn) && p.turn >= 0 ? p.turn : null;
+    const actor = event.sender || null;
+    const id = callId ? JSON.stringify([actor, turn, callId]) : `event:${event.seq}`;
+    const entry = calls.get(id) || { actor, turn, tool_call_id: callId, tool: null, ms: null, lastOutcome: 0 };
     entry[field] = true;
+    if (typeof p.tool === "string" && /^[\w.-]{1,160}$/.test(p.tool)) entry.tool = p.tool;
+    if (Number.isFinite(p.ms) && p.ms >= 0) entry.ms = p.ms;
+    if (field !== "attempted") entry.lastOutcome = event.seq;
     calls.set(id, entry);
   }
   for (const event of selected) {
@@ -65,11 +71,18 @@ export function roomContextReport(roomId, records = [], limit = CONTEXT_EVENT_LI
     if (entry.blocked) tool_calls.blocked++;
     else if (entry.failed) tool_calls.failed++;
   }
+  const tool_diagnostics = [...calls.values()]
+    .filter(entry => entry.blocked || entry.failed)
+    .sort((a, b) => b.lastOutcome - a.lastOutcome)
+    .slice(0, 12)
+    .map(({ actor, turn, tool_call_id, tool, ms, blocked }) => ({
+      actor, tool, turn, tool_call_id, outcome: blocked ? "blocked" : "failed", ms,
+    }));
   const measured = cache.hit_tokens + cache.miss_tokens;
   if (measured) cache.hit_rate_pct = Math.round(1000 * cache.hit_tokens / measured) / 10;
   return {
     room_id: roomId, source: selected.length ? "live" : "unavailable",
     scope: "recent_room_events", event_limit: limit, truncated: records.length > limit,
-    cache, members: [...members.values()].sort((a, b) => a.bot_id.localeCompare(b.bot_id)), tool_calls,
+    cache, members: [...members.values()].sort((a, b) => a.bot_id.localeCompare(b.bot_id)), tool_calls, tool_diagnostics,
   };
 }

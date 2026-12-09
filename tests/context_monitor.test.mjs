@@ -60,3 +60,31 @@ test("room context endpoint is room-scoped and persists counters across restart"
   assert.equal(data.members[0].input_tokens, 300);
   assert.equal(data.members[0].usage_pct, null);
 });
+
+test("context shows bounded attributable tool failures without arguments or result contents", async (t) => {
+  const start = () => startServer({ host: "127.0.0.1", port: 0, skipGateway: true });
+  let server = await start();
+  t.after(() => server.close());
+  const room = await server.app.rooms.create({ title: "Trace", members: ["boss","reviewer"] });
+  const publish = (kind, payload, sender="reviewer", id=room.room_id) => server.app.events.publish({
+    topic: "worker."+sender+"."+kind, sender, thread_id: "room:"+id, payload,
+  });
+  for(let i=0;i<13;i++) {
+    const details={tool_call_id:"shared",turn:i,tool:"room_file_read",args:"private argument",result:"private output"};
+    await publish("tool_invoked",details);
+    await publish("tool_result",{...details,ok:false,ms:10+i});
+  }
+  await publish("tool_invoked",{tool_call_id:"shared",turn:12,tool:"grep"},"boss");
+  await publish("tool_result",{tool_call_id:"shared",turn:12,tool:"grep",ok:false,ms:5},"boss");
+  await publish("tool_blocked",{tool_call_id:"shared",turn:12,tool:"grep"},"boss");
+  await publish("tool_result",{tool_call_id:"c",turn:12,tool:"other",ok:false,ms:9},"reviewer","different");
+  await server.close();
+  server=await start();
+  const res=await fetch(server.url+"/api/rooms/"+room.room_id+"/context");
+  const result=await res.json();
+  assert.deepEqual(result.tool_calls,{total:14,failed:13,blocked:1});
+  assert.equal(result.tool_diagnostics.length,12);
+  assert.deepEqual(result.tool_diagnostics[0],{actor:"boss",tool:"grep",turn:12,tool_call_id:"shared",outcome:"blocked",ms:5});
+  assert.deepEqual(result.tool_diagnostics.at(-1),{actor:"reviewer",tool:"room_file_read",turn:2,tool_call_id:"shared",outcome:"failed",ms:12});
+  assert.doesNotMatch(JSON.stringify(result.tool_diagnostics),/private|different/);
+});

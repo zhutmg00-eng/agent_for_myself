@@ -731,3 +731,28 @@ test("room: judgeReviewer 接入学习闸门——未表态不学、否定语境
   assert.equal(rejected.ok, false);
   assert.match(rejected.reason, /不通过|不沉淀/);
 });
+
+test("room: structured progress compares only with earlier turns, not itself", async () => {
+  const members = ["chief", "planner", "analyst", "author", "reviewer"];
+  for (let n = 0; n < 8; n++) {
+    const seed = (0x602a57 + Math.imul(n, 0x9e3779b1)) >>> 0;
+    const model = n % 2 === 0 ? "unique" : "repeat";
+    const { room, store, seen } = await makeRoom({ name: "progress-" + seed, members, owner: members[0] });
+    room.max_chatter_relays = 2;
+    try {
+      installFakeRunners(room, { text: id => "### Report " + seed + " " + (model === "unique" ? id : "same") + "\n- " +
+        "This piece of evidence describes the actual business observations and records a concrete decision. ".repeat(2) });
+      await room.runRound({ instruction: "Review each report and provide findings." });
+      const speakers = store.listRoomMessages(ROOM_ID).map(m => m.speaker);
+      if (model === "unique") {
+        assert.deepEqual(speakers, members, "unique seed " + seed);
+        assert.equal(eventsOf(seen, "chatter_limit_tripped").length, 0);
+      } else {
+        assert.deepEqual(speakers, members.slice(0, 2), "repeat seed " + seed);
+        assert.equal(eventsOf(seen, "chatter_limit_tripped").length, 1);
+      }
+    } finally {
+      room.dispose();
+    }
+  }
+});

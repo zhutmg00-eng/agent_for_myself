@@ -25,6 +25,7 @@ import { evaluateLearningGate, buildSkillDraft } from "../skills/learn.js";
 import { judgeReviewer } from "../skills/judge.js";
 import { defaultPermissions } from "../store.js";
 import { BotRunner } from "../engine/bot.js";
+import { validateTaskEffort } from "../engine/task_effort.js";
 import { appendDeferredReminderToPrompt } from "../engine/cache_optimizer.js";
 
 export { DEFAULT_TURN_TIMEOUT_MS };
@@ -507,12 +508,16 @@ export class Room {
    * Hermes/omh 的纪律是「写域重叠且无依赖 → 硬报错」；这里在**分派时**就拒绝，让群主在
    * 工具结果里看到原因并改成分步（给 later 任务加 depends_on），而不是等冲突发生。
    */
-  async assignTask(botId, task, { id = null, writeScope = [], dependsOn = [], assignedBy = null } = {}) {
+  async assignTask(botId, task, { id = null, writeScope = [], dependsOn = [], thinkingLevel, assignedBy = null } = {}) {
+    validateTaskEffort(thinkingLevel);
+    this._startFreshTaskPlanIfNeeded();
     const member = String(botId);
     if (!this.members.includes(member)) throw new Error(`成员不在群里：${member}`);
     const unit = {
       id: String(id || `t${(this.task_plan?.length || 0) + 1}`),
       bot_id: member,
+      task: String(task),
+      ...(thinkingLevel !== undefined ? { thinking_level: thinkingLevel } : {}),
       write_scope: (Array.isArray(writeScope) ? writeScope : [writeScope]).map(String).filter(Boolean),
       depends_on: (Array.isArray(dependsOn) ? dependsOn : [dependsOn]).map(String).filter(Boolean),
     };
@@ -531,12 +536,22 @@ export class Room {
     await this.emit("task_assigned", {
       member,
       ...(assignedBy && this.members.includes(assignedBy) ? { assigned_by: assignedBy } : {}),
+      ...(thinkingLevel !== undefined ? { thinking_level: thinkingLevel } : {}),
       task: truncate(String(task), 400),
       task_id: unit.id,
       write_scope: [...unit.write_scope],
       depends_on: [...unit.depends_on],
     });
     return { status: "assigned", room_id: this.room_id, member, task: String(task), task_id: unit.id };
+  }
+
+  // Preserve the last plan for inspection, but don't replay it on the next round or pre-assignment.
+  _startFreshTaskPlanIfNeeded() {
+    if (!this._planClosed) return;
+    this.pending_assignments = {};
+    this.task_plan = [];
+    this._executionPlan = null;
+    this._planClosed = false;
   }
 
   /** 按 fanout 拓扑序给出「本轮该先跑哪些成员」；没有计划时返回空数组（回落到分派顺序）。 */
@@ -926,7 +941,7 @@ export class Room {
       sections.push(`=== 系统通知 ===\n${this.system_notices.map((n) => `- ${n}`).join("\n")}`);
     }
     const assignments = this.pending_assignments[botId] || [];
-    const deliveredAssignments = task ? [task] : (assignments.length > 0 ? [assignments.shift()] : []);
+    const deliveredAssignments = task !== null ? [task] : (assignments.length > 0 ? [assignments.shift()] : []);
     if (deliveredAssignments.length) {
       sections.push(`=== 群主分派给你的任务 ===\n${deliveredAssignments.map((a) => `- ${a}`).join("\n")}`);
     }
@@ -956,6 +971,7 @@ export class Room {
       sections.push(
         [
           "你是本群的群主（老板）。你的职责是拆解目标、用 room_assign_task 给成员分派具体任务、必要时用 room_grant_permission 调整权限/room_set_context_policy 调整上下文共享、需要时用 room_create_subgroup 拉小群。",
+          "按任务难度决定是否指定 thinking_level：简单整理可用 low，复杂推导或审查可用 high；不指定则沿用成员设置。",
           "本轮请先用一两句话说明你的判断与分派（谁做什么、验收标准），然后调用工具完成分派。不要亲自写文件或跑命令。",
         ].join("\n"),
       );
@@ -1091,6 +1107,7 @@ export class Room {
   /* ----------------------------------------------------------------- round */
 
   async runRound({ instruction, turnTimeoutMs, thinkingLevel } = {}) {
+    this._startFreshTaskPlanIfNeeded();
     const roundId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     this.last_round_id = roundId;
     this.round_running += 1;
@@ -1183,14 +1200,18 @@ export class Room {
           }
         }
         if (!nextId) {
+          // Never run a blocked unit via the legacy speaker queue.
+          if (this.task_plan.length && this._executionPlan) break;
           nextId = assignedMode ? pendingNext : this.speaking_slots.find((b) => !seen.has(b));
         }
         if (!nextId) break;
         seen.add(nextId);
         if (activeUnitId) executedUnits.add(activeUnitId);
 
-        if (!this.members.includes(nextId)) continue;
-        if (this.permissionsOf(nextId).can_speak === false) continue;
+        if (!this.members.includes(nextId) || this.permissionsOf(nextId).can_speak === false) {
+          if (activeUnitId) this._markTaskResult(seen, nextId, { ok: false, reason: "成员不可发言" }, activeUnitId);
+          continue;
+        }
         if (this._roundAbortController?.signal.aborted || this.status === "paused") {
           paused = true;
           break;
@@ -1198,7 +1219,14 @@ export class Room {
 
         const runner = this.runnerFor(nextId);
         const ctxPack = this.composeContext(nextId, roundMessage);
-        const memberInstruction = this.buildInstruction(nextId, { roundMessage, contextText: ctxPack.text });
+        // Match both the text and effort to the scheduler's unit, not to the worker's queue order.
+        const unit = activeUnitId ? this._executionPlan.units[activeUnitId] : null;
+        if (unit) {
+          const queue = this.pending_assignments[nextId] || [];
+          const index = queue.indexOf(unit.task);
+          if (index !== -1) queue.splice(index, 1);
+        }
+        const memberInstruction = this.buildInstruction(nextId, { roundMessage, contextText: ctxPack.text, task: unit?.task ?? null });
         // 指令已交给成员即推进水位：被 budget 裁掉的消息不会被误标已读（throughSeq 由 context.js 给出）。
         if (ctxPack.throughSeq > 0) {
           try {
@@ -1263,11 +1291,14 @@ export class Room {
         timer = setTimeout(onDeadline, timeoutMs);
 
         let result = { text: "", error: null, ms: 0, usage: null };
+        const effectiveThinkingLevel = unit?.thinking_level !== undefined ? unit.thinking_level : thinkingLevel;
+        const strictThinkingLevel = unit?.thinking_level === undefined && thinkingLevel !== undefined;
         try {
           result = await Promise.race([
             runner.run({
               prompt: memberInstruction,
-              thinkingLevel,
+              ...(effectiveThinkingLevel !== undefined ? { thinkingLevel: effectiveThinkingLevel } : {}),
+              ...(strictThinkingLevel ? { strictThinkingLevel: true } : {}),
               signal: controller.signal,
               onToolEvent: () => {},
             }),
@@ -1331,7 +1362,12 @@ export class Room {
           }
         }
 
-        await this.emit("member_finished", { member: nextId, round_id: roundId, ms: turnDurationMs });
+        await this.emit("member_finished", {
+          member: nextId,
+          round_id: roundId,
+          ms: turnDurationMs,
+          ...(result?.task_effort ? { task_id: activeUnitId, task_effort: result.task_effort } : {}),
+        });
 
         const text = String(result?.text || "").trim();
         this._markTaskResult(seen, nextId, {
@@ -1495,6 +1531,7 @@ export class Room {
       roundError ||= truncate(err?.message || String(err), 280);
       log.error("round loop failed", err?.stack || err);
     } finally {
+      this._planClosed = true;
       const cancelled = Boolean(this._roundAbortController?.signal.aborted);
       this.round_running = Math.max(0, this.round_running - 1);
       this._activeTurnController = null;
@@ -1543,10 +1580,13 @@ export class Room {
       }
     }
     try {
-      this._executionPlan = createExecutionPlan({
-        units: tasks.map((t) => ({ id: t.id, bot_id: t.bot_id, depends_on: t.depends_on })),
-        order: tasks.map((t) => t.id),
-      });
+      let next = createExecutionPlan({ units: tasks, order: tasks.map((t) => t.id) });
+      // An owner can append units while working. Reapply terminal results to the extended graph:
+      // completed prerequisites stay satisfied; failed ones block newly declared dependents too.
+      for (const [id, state] of Object.entries(this._executionPlan?.states || {})) {
+        if (state === "done" || state === "failed") next = markResult(next, id, { ok: state === "done" }).plan;
+      }
+      this._executionPlan = next;
     } catch (err) {
       log.warn("createExecutionPlan failed", err?.message || err);
       this._executionPlan = null;

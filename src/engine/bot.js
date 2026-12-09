@@ -717,7 +717,7 @@ export class BotRunner {
     }
   }
 
-  async _runTurn({ prompt, signal, onToolEvent, reminders = [], thinkingLevel } = {}) {
+  async _runTurn({ prompt, signal, onToolEvent, reminders = [], thinkingLevel, strictThinkingLevel = false } = {}) {
     const startedAt = Date.now();
     const deferred = [
       ...this._pendingReminders.splice(0),
@@ -757,7 +757,9 @@ export class BotRunner {
         if (session === this.session) this.resetSession();
         throw err;
       }
-      if (effort && effort.details.status !== "configured") throw new Error("当前模型不支持所选思考强度。请选择其他档位或默认。");
+      if (strictThinkingLevel && effort && effort.details.status !== "configured") {
+        throw new Error("当前模型不支持所选思考强度。请选择其他档位或默认。");
+      }
       await this._publish("turn_started", { member: this.botId, room_id: this.roomId, turn: this.turnCount });
       emit({ type: "start", member: this.botId });
 

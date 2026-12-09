@@ -314,9 +314,13 @@ export class TaskView {
       const route = sender
         ? `<span class="handoff-sender">${escapeHtml(sender)}</span><span class="task-sr-only">分派给</span><span class="handoff-connector" aria-hidden="true"></span>`
         : '<span class="handoff-unattributed">未记录发起人</span>';
+      const effortNames = { off: "关闭", minimal: "最轻", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高" };
+      const effortTag = step.thinkingLevel && effortNames[step.thinkingLevel]
+        ? `<small class="handoff-effort">思考强度：${escapeHtml(effortNames[step.thinkingLevel])}</small>`
+        : "";
       steps.push(`<li data-handoff="${escapeAttr(step.id || "")}" class="${active ? "is-active" : replied ? "is-done" : ""}">
         <div class="task-step-head"><span class="handoff-route">${route}<strong>${escapeHtml(profile.name)}</strong></span><span class="handoff-state">${progress}</span></div>
-        <p>${escapeHtml(step.task)}</p></li>`);
+        <p>${escapeHtml(step.task)}</p>${effortTag}</li>`);
       assigned.add(step.member);
       replies.delete(step.member);
     }

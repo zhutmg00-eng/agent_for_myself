@@ -118,6 +118,8 @@ export function createExecutionPlan({ units = [], order = [] } = {}) {
     {
       id,
       bot_id: text(unit.bot_id),
+      ...(typeof unit.task === "string" ? { task: unit.task } : {}),
+      ...(unit.thinking_level !== undefined ? { thinking_level: unit.thinking_level } : {}),
       depends_on: dedupe(toList(unit.depends_on).map(text).filter(Boolean)),
     },
   ]);

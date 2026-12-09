@@ -114,6 +114,7 @@
 .handoff-route { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: 6px; }
 .handoff-sender { color: var(--text-2); }
 .handoff-unattributed { font-size: 12px; color: var(--text-3); }
+.handoff-effort { display: block; margin-top: 4px; font-size: 12px; color: var(--text-3); }
 .handoff-state { flex-shrink: 0; margin-inline-start: auto; }
 .handoff-connector {
   position: relative; width: 20px; height: 8px; color: var(--data);

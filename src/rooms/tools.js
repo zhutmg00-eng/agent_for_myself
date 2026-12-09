@@ -13,6 +13,7 @@
  *   - skills are available to all.
  */
 import path from "node:path";
+import { TASK_THINKING_LEVELS } from "../engine/task_effort.js";
 import { createBrowserTools } from "../automation/browser.js";
 import { createComputerTools } from "../automation/computer.js";
 import { normalizeToolDefinitions } from "../engine/tool_accuracy.js";
@@ -82,6 +83,7 @@ function adminTools({ room, botId }) {
         {
           member: str("成员 id"),
           task: str("任务内容与验收标准"),
+          thinking_level: { type: "string", enum: [...TASK_THINKING_LEVELS], description: "可选：仅本次任务的思考强度；整理用 low，复杂设计、验证用 high 或 max。不指定则沿用成员设置，实际档位取决于模型。" },
           task_id: str("可选：给这个任务起个 id（缺省自动 t1/t2…）；后续 depends_on 用它引用"),
           write_scope: str("可选：本任务会写到的路径/区域，逗号分隔（例如 reports/, src/rooms/）；不写文件可留空"),
           depends_on: str("可选：必须排在这些任务之后，填之前分派的 task_id，逗号分隔"),
@@ -104,15 +106,17 @@ function adminTools({ room, botId }) {
             writeScope,
             dependsOn,
             assignedBy: botId,
+            thinkingLevel: params.thinking_level,
           });
           const suffix = [
             `task_id=${res.task_id}`,
+            params.thinking_level ? `请求思考强度=${params.thinking_level}` : "",
             writeScope.length ? `写域=${writeScope.join(",")}` : "",
             dependsOn.length ? `依赖=${dependsOn.join(",")}` : "",
           ]
             .filter(Boolean)
             .join("，");
-          return ok(`已把任务分派给 ${params.member}（${suffix}）：${params.task}`, { member: params.member, task_id: res.task_id, write_scope: writeScope, depends_on: dependsOn });
+          return ok(`已把任务分派给 ${params.member}（${suffix}）：${params.task}`, { member: params.member, task_id: res.task_id, write_scope: writeScope, depends_on: dependsOn, ...(params.thinking_level ? { thinking_level: params.thinking_level } : {}) });
         } catch (err) {
           // fanout 契约拒绝：把原因原样回给群主，让它改成分步/加依赖，而不是抛栈。
           if (err?.code === "fanout_invalid") fail(err.message);

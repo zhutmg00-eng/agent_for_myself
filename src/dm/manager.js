@@ -451,6 +451,7 @@ export class DirectChatManager {
       result = await runner.run({
         prompt,
         thinkingLevel,
+        ...(thinkingLevel !== undefined ? { strictThinkingLevel: true } : {}),
         signal: controller.signal,
         onToolEvent: (evt) => {
           if (!evt) return;

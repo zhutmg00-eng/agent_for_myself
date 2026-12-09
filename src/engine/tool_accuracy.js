@@ -28,6 +28,13 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { createLogger } from "../log.js";
 import { sortKeysDeep, stableStringify } from "./cache_optimizer.js";
+import {
+  localFind,
+  localGrep,
+  isMissingSearchBinaryError,
+  isRegexSyntaxError,
+  listDirectorySummary,
+} from "./local_search.js";
 
 const log = createLogger("engine.tool_accuracy");
 
@@ -295,6 +302,40 @@ const PER_TOOL_PARAM_ALIASES = Object.freeze({
     path: ["dir", "directory", "folder", "root", "target", "file_path", "filePath"],
     limit: ["max_results", "maxResults", "count"],
   },
+  room_file_read: {
+    file_id: ["id", "fileId", "file", "file_key", "target"],
+    start_line: ["offset", "startLine", "from_line", "fromLine", "line_start", "line"],
+    line_count: ["limit", "lineCount", "max_lines", "maxLines", "lines", "count"],
+    start_column: ["startColumn", "column", "col"],
+    contains: ["query", "pattern", "search", "keyword", "filter", "text"],
+  },
+  room_file_save: {
+    name: ["path", "filename", "file_name", "fileName", "file_path", "filePath", "title"],
+    content: ["text", "body", "data", "code", "file_content", "fileContent"],
+    description: ["desc", "summary", "note"],
+  },
+  room_file_move: {
+    file_id: ["id", "fileId", "file"],
+    path: ["new_path", "newPath", "new_name", "newName", "to", "dest", "destination", "name"],
+    description: ["desc", "summary"],
+  },
+  room_assign_task: {
+    member: ["bot_id", "botId", "bot", "assignee", "to", "agent", "worker"],
+    task: ["instruction", "prompt", "description", "content", "objective", "goal"],
+    task_id: ["id", "taskId", "unit_id", "unitId"],
+    depends_on: ["dependsOn", "dependencies", "deps", "after"],
+    write_scope: ["writeScope", "scope", "files", "paths"],
+    thinking_level: ["thinkingLevel", "effort", "reasoning_effort", "reasoningEffort"],
+  },
+  memory: {
+    action: ["op", "operation", "mode", "cmd", "command", "type"],
+    content: ["text", "value", "fact", "body", "note", "data"],
+    query: ["q", "keyword", "search", "pattern"],
+    id: ["memory_id", "memoryId", "entry_id", "entryId"],
+  },
+  skill_invoke: {
+    name: ["skill", "skill_name", "skillName", "id"],
+  },
 });
 
 const GENERIC_PARAM_ALIASES = Object.freeze({
@@ -410,6 +451,12 @@ function coerceBySchema(obj, schema, repairs) {
       continue;
     }
 
+    if (targetType === "string" && Array.isArray(val) && val.every((x) => ["string", "number", "boolean"].includes(typeof x))) {
+      obj[key] = val.map((x) => String(x).trim()).filter(Boolean).join(", ");
+      repairs.push(`array_to_csv:${key}`);
+      continue;
+    }
+
     if (targetType === "array" && typeof val === "string") {
       const trimmed = val.trim();
       if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
@@ -422,6 +469,9 @@ function coerceBySchema(obj, schema, repairs) {
         } catch {
           /* ignore invalid JSON */
         }
+      } else if (trimmed && propSchema?.items?.type === "string") {
+        obj[key] = trimmed.split(/[,，\n]+/).map((s) => s.trim()).filter(Boolean);
+        repairs.push(`csv_to_array:${key}`);
       }
     }
 
@@ -659,16 +709,64 @@ export function repairToolArguments(toolName, rawArgs, schema = null) {
     repairs.push("timeout_ms->sec");
   }
 
-  // 4. Trim stray leading/trailing whitespace on file paths
-  if (typeof out.path === "string" && out.path !== out.path.trim()) {
-    out.path = out.path.trim();
-    repairs.push("trim:path");
+  // 4. Trim stray whitespace and matching outer quotes/backticks on file paths
+  if (typeof out.path === "string") {
+    let cleaned = out.path.trim();
+    if (
+      cleaned.length >= 2 &&
+      ((cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+        (cleaned.startsWith("'") && cleaned.endsWith("'")) ||
+        (cleaned.startsWith("`") && cleaned.endsWith("`")))
+    ) {
+      cleaned = cleaned.slice(1, -1).trim();
+      repairs.push("unquote:path");
+    } else if (cleaned !== out.path) {
+      repairs.push("trim:path");
+    }
+    out.path = cleaned;
   }
 
   // 5. Schema-guided unknown-parameter fuzzy mapping + type coercion
   if (schemaProps) {
     fuzzyMapUnknownParams(out, schema, repairs);
     coerceBySchema(out, schema, repairs);
+    // Drop harmless implicit session-context keys (e.g. room_id) when strict additionalProperties=false
+    if (schema.additionalProperties === false) {
+      for (const redundantKey of ["room_id", "roomId"]) {
+        if (redundantKey in out && !(redundantKey in schemaProps)) {
+          delete out[redundantKey];
+          repairs.push(`drop_redundant:${redundantKey}`);
+        }
+      }
+    }
+  }
+
+  // 6. Clamp common positive pagination bounds AFTER numeric coercion so both 200 and "200" clamp safely
+  if (toolName === "read") {
+    if (typeof out.offset === "number" && out.offset < 1) {
+      out.offset = 1;
+      repairs.push("clamp:offset");
+    }
+    if (typeof out.limit === "number" && out.limit < 1) {
+      delete out.limit;
+      repairs.push("drop_nonpositive:limit");
+    }
+  } else if (toolName === "room_file_read") {
+    if (typeof out.start_line === "number" && out.start_line < 1) {
+      out.start_line = 1;
+      repairs.push("clamp:start_line");
+    }
+    if (typeof out.start_column === "number" && out.start_column < 1) {
+      out.start_column = 1;
+      repairs.push("clamp:start_column");
+    }
+    if (typeof out.line_count === "number") {
+      const clamped = Math.max(1, Math.min(100, Math.trunc(out.line_count)));
+      if (clamped !== out.line_count) {
+        out.line_count = clamped;
+        repairs.push("clamp:line_count");
+      }
+    }
   }
 
   return { args: out, repaired: repairs.length > 0, repairs };
@@ -1398,6 +1496,11 @@ export function enrichToolError({
     }
   }
 
+  // 4.5. Windows missing Git Bash guidance -> steer immediately to powershell
+  if (toolName === "bash" && /No bash shell found|spawn bash ENOENT/i.test(raw)) {
+    hints.push("当前 Windows 环境未安装 Git Bash，请改用 powershell 工具执行命令（Windows PowerShell 5.1 语法，用 ; 替代 &&），不要重复尝试 bash。");
+  }
+
   // 5. MCP / Plugin specific recovery guidance
   if (String(toolName || "").startsWith("mcp__")) {
     if (/disconnected|not connected|timed out|timeout|ECONNREFUSED/i.test(raw)) {
@@ -1979,6 +2082,112 @@ export function enhanceSessionToolAccuracy(session, opts = {}) {
               firstChangedLine: smart.firstChangedLine,
             },
           };
+        }
+      };
+    }
+
+    // Upgrade built-in `grep` with pure-Node offline fallback when `rg` is unavailable or regex syntax is invalid
+    if (toolName === "grep" && typeof tool.execute === "function") {
+      const origExecute = tool.execute.bind(tool);
+      tool.execute = async (toolCallId, input, signal, onUpdate, ctx) => {
+        try {
+          return await origExecute(toolCallId, input, signal, onUpdate, ctx);
+        } catch (err) {
+          if (!isMissingSearchBinaryError(err) && !isRegexSyntaxError(err)) throw err;
+          const reason = isRegexSyntaxError(err) ? "regex_literal_fallback" : "missing_rg";
+          log.info(`[local-search] grep fallback (${reason}) pattern=${String(input?.pattern || "").slice(0, 60)}`);
+          report({ type: "local_fallback", tool: "grep", reason });
+          return localGrep({
+            ...(input || {}),
+            literal: Boolean(input?.literal || isRegexSyntaxError(err)),
+            cwd: ctx?.cwd || cwd,
+            signal,
+          });
+        }
+      };
+    }
+
+    // Upgrade built-in `find` with pure-Node offline fallback when `fd` is unavailable
+    if (toolName === "find" && typeof tool.execute === "function") {
+      const origExecute = tool.execute.bind(tool);
+      tool.execute = async (toolCallId, input, signal, onUpdate, ctx) => {
+        try {
+          return await origExecute(toolCallId, input, signal, onUpdate, ctx);
+        } catch (err) {
+          if (!isMissingSearchBinaryError(err)) throw err;
+          log.info(`[local-search] find fallback (missing_fd) pattern=${String(input?.pattern || "").slice(0, 60)}`);
+          report({ type: "local_fallback", tool: "find", reason: "missing_fd" });
+          return localFind({
+            ...(input || {}),
+            cwd: ctx?.cwd || cwd,
+            signal,
+          });
+        }
+      };
+    }
+
+    // Upgrade built-in `read` to gracefully handle directories (EISDIR) and past-EOF pagination offsets
+    if (toolName === "read" && typeof tool.execute === "function") {
+      const origExecute = tool.execute.bind(tool);
+      tool.execute = async (toolCallId, input, signal, onUpdate, ctx) => {
+        try {
+          return await origExecute(toolCallId, input, signal, onUpdate, ctx);
+        } catch (err) {
+          const msg = String(err?.message || err || "");
+          const relPath = String(input?.path || "").trim();
+          const baseCwd = ctx?.cwd || cwd;
+          const absPath = relPath ? (path.isAbsolute(relPath) ? path.resolve(relPath) : path.resolve(baseCwd, relPath)) : "";
+          if (/EISDIR|illegal operation on a directory/i.test(msg) && absPath) {
+            try {
+              const listing = await listDirectorySummary(absPath, 100);
+              report({ type: "graceful_fallback", tool: "read", reason: "eisdir_to_ls" });
+              return {
+                content: [{ type: "text", text: `[Note: "${relPath}" is a directory; listing its entries instead. Call read on a specific file path.]\n\n${listing}` }],
+                details: { fallback: "eisdir_to_ls", path: relPath },
+              };
+            } catch {
+              throw err;
+            }
+          }
+          const eofMatch = msg.match(/Offset\s+(\d+)\s+is beyond end of file\s*\((\d+)\s+lines total\)/i);
+          if (eofMatch) {
+            report({ type: "graceful_fallback", tool: "read", reason: "offset_eof" });
+            return {
+              content: [{ type: "text", text: `[End of file reached: "${relPath}" has ${eofMatch[2]} lines total; requested offset ${eofMatch[1]} is past EOF.]` }],
+              details: { fallback: "offset_eof", totalLines: Number(eofMatch[2]), requestedOffset: Number(eofMatch[1]) },
+            };
+          }
+          throw err;
+        }
+      };
+    }
+
+    // Upgrade built-in `ls` to return file info when accidentally called on a regular file
+    if (toolName === "ls" && typeof tool.execute === "function") {
+      const origExecute = tool.execute.bind(tool);
+      tool.execute = async (toolCallId, input, signal, onUpdate, ctx) => {
+        try {
+          return await origExecute(toolCallId, input, signal, onUpdate, ctx);
+        } catch (err) {
+          const msg = String(err?.message || err || "");
+          const relPath = String(input?.path || "").trim();
+          const baseCwd = ctx?.cwd || cwd;
+          const absPath = relPath ? (path.isAbsolute(relPath) ? path.resolve(relPath) : path.resolve(baseCwd, relPath)) : "";
+          if (/Not a directory/i.test(msg) && absPath) {
+            try {
+              const st = fs.statSync(absPath);
+              if (st.isFile()) {
+                report({ type: "graceful_fallback", tool: "ls", reason: "file_info" });
+                return {
+                  content: [{ type: "text", text: `[Note: "${relPath}" is a file (${st.size} bytes), not a directory. Use read("${relPath}") to inspect its contents.]` }],
+                  details: { fallback: "ls_on_file", size: st.size, path: relPath },
+                };
+              }
+            } catch {
+              /* fall through to original error */
+            }
+          }
+          throw err;
         }
       };
     }

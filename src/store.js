@@ -7,6 +7,7 @@
  * Everything lives under DATA_ROOT (default D:\AgentFusion) — see config.js.
  */
 import { DatabaseSync } from "node:sqlite";
+import { timelineKinds, publicTimelineEvent } from "./rooms/public_timeline.js";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -584,6 +585,21 @@ export class Store {
       payload: parseJson(r.payload, {}),
       thread_id: r.thread_id,
     }));
+  }
+
+  recentRoomTimeline(roomId, afterSeq, limit) {
+    const topics = timelineKinds.map((kind) => `room.${roomId}.${kind}`);
+    const query = this.prepare(`SELECT seq,ts,topic,payload FROM events
+      WHERE thread_id = ? AND seq > ? AND topic IN (${topics.map(() => "?").join(",")})
+      ORDER BY seq DESC LIMIT ?`);
+    const read = (thread) => query.all(thread, afterSeq, ...topics, limit + 1);
+    let rows = read("room:" + roomId);
+    if (!rows.length) rows = read(roomId); // legacy bare thread ID, same exact room topics
+    return {
+      has_earlier: rows.length > limit,
+      limit,
+      events: rows.slice(0, limit).reverse().map((row) => publicTimelineEvent(roomId, { ...row, payload: parseJson(row.payload, {}) })),
+    };
   }
 
   listRoomContextEvents(roomId, limit = 1001) {

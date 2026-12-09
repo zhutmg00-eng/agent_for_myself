@@ -63,6 +63,7 @@ function readChatEffort(body) {
 }
 import {
   validateProjectDir,
+  createWorkspaceDirectory,
   detectGitBranch,
   browseDirectory,
   listProjectTree,
@@ -3331,10 +3332,10 @@ async function handleApi(app, req, res, url) {
   if (pathname === "/api/projects" && method === "POST") {
     const body = await readJson(req);
     try {
-      const checked = validateProjectDir(body.root_path || body.path, {
-        createIfMissing: Boolean(body.create_if_missing),
-      });
-      const existing = (app.store?.listProjects?.() || []).find((p) => p.root_path === checked.root_path);
+      const checked = body.mode === "create"
+        ? createWorkspaceDirectory(body.name, body.parent_path)
+        : validateProjectDir(body.root_path || body.path, { createIfMissing: body.create_if_missing === true });
+      const existing = (app.store?.listProjects?.() || []).find((p) => path.relative(p.root_path, checked.root_path) === "");
       if (existing) {
         if (body.activate !== false) app.store.setActiveProjectId(existing.id);
         return sendJson(res, 200, {
@@ -3378,6 +3379,8 @@ async function handleApi(app, req, res, url) {
     const pid = safeDecode(projActivate[1]);
     const proj = app.store?.getProject?.(pid);
     if (!proj) return notFound(res, "project not found");
+    try { validateProjectDir(proj.root_path); }
+    catch (err) { return sendJson(res, statusForError(err, 400), { error: errorMessage(err) }); }
     app.store.setActiveProjectId(pid);
     try {
       await app.events?.publish?.({
@@ -3906,6 +3909,11 @@ async function handleApi(app, req, res, url) {
     if (!threadId || threadId.includes("/")) return notFound(res, "not found");
     const afterSeq = Math.max(0, qInt(url, "after_seq", 0));
     const limit = clamp(qInt(url, "limit", 500), 0, 5000);
+    if (url.searchParams.get("view") === "timeline" && threadId.startsWith("room:")) {
+      const roomId = threadId.slice(5);
+      if (!roomSnapshot(app, roomId)) return notFound(res, "room not found");
+      return sendJson(res, 200, { thread_id: threadId, ...app.store.recentRoomTimeline(roomId, afterSeq, Math.min(1200, limit)) });
+    }
     let events = listEvents(app, { threadId, afterSeq, limit });
     if (!events.length && threadId.startsWith("room:")) {
       // tolerate a backend that persisted the bare room id as thread_id

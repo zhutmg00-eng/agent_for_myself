@@ -710,6 +710,9 @@ html, body { overflow-x: clip; }
 .task-conversation .msg-row.is-user .avatar { color: var(--text-2); background: var(--surface-3); }
 
 .settings-modal { box-shadow: var(--work-dialog-shadow); }
+.proj-add-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; }
+.proj-add-head .section-label { margin: 0; }
+.proj-create-box #proj-error:not([hidden]) { margin-top: 4px; }
 .dm-shell .chat-inner.is-empty { justify-content: flex-start; align-items: stretch; }
 .dm-intake { width: min(100%, 700px); margin: clamp(32px, 7vh, 72px) auto 24px; }
 .dm-intake-head { display: flex; align-items: center; gap: 14px; margin-bottom: 22px; }

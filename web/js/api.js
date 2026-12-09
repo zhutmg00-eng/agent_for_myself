@@ -171,6 +171,7 @@ export const api = {
   room: (id) => request(`/api/rooms/${encodeURIComponent(id)}`),
   messages: (id, limit = 500, afterSeq = 0) =>
     request(`/api/rooms/${encodeURIComponent(id)}/messages?after_seq=${afterSeq}&limit=${limit}`),
+  taskTimeline: (id) => request(`/api/thread/${encodeURIComponent(`room:${id}`)}/events?view=timeline&limit=1200`),
   roomEvents: (id, afterSeq = 0, limit = 2000) =>
     request(`/api/thread/${encodeURIComponent(`room:${id}`)}/events?after_seq=${afterSeq}&limit=${limit}`),
   files: (id) => request(`/api/rooms/${encodeURIComponent(id)}/files`),
@@ -496,7 +497,11 @@ export function openEventStream(handlers = {}) {
       if (!msg.data) return;
       try {
         const evt = JSON.parse(msg.data);
-        if (evt && evt.topic && onEvent) onEvent(evt);
+        if (evt && evt.topic && onEvent) {
+          // The sequence is carried by the SSE id field, not duplicated in JSON.
+          if (/^\d+$/.test(msg.lastEventId) && Number.isSafeInteger(Number(msg.lastEventId))) evt.seq = Number(msg.lastEventId);
+          onEvent(evt);
+        }
       } catch {
         /* ignore malformed frames */
       }

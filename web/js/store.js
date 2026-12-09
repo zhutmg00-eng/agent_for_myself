@@ -717,12 +717,12 @@ function roomEventTs(evt) {
   return new Date().toISOString();
 }
 
-function mapRoomEvents(events) {
+function mapRoomEvents(events, roomId) {
   const items = [];
   for (const evt of evtList(events)) {
     const topic = evt.topic || "";
     const match = topic.match(/^room\.([^.]+)\.([a-zA-Z_]+)$/);
-    if (!match) continue;
+    if (!match || (roomId && match[1] !== roomId)) continue;
     const kind = match[2];
     const p = evt.payload || {};
     const base = { id: `ev_${evt.seq}`, seq: evt.seq, ts: roomEventTs(evt) };
@@ -793,9 +793,19 @@ export async function loadRoom(roomId) {
       if (!state.rooms.some((r) => r.room_id === roomId)) state.rooms = sortedRooms([...state.rooms, room]);
     }
   }
-  const [events, files] = await Promise.allSettled([api.roomEvents(roomId), api.files(roomId)]);
+  const workbench = Boolean(state.roomById[roomId]?.settings?.workbench);
+  const [events, files] = await Promise.allSettled([
+    workbench ? api.taskTimeline(roomId) : api.roomEvents(roomId),
+    api.files(roomId),
+  ]);
   if (events.status === "fulfilled" && (events.value.events || []).length) {
-    state.messages[roomId] = mapRoomEvents(events.value.events);
+    const mapped = mapRoomEvents(events.value.events, roomId);
+    const lastSeq = mapped.reduce((max, item) => Math.max(max, Number(item.seq) || 0), 0);
+    const seenIds = new Set(mapped.map((item) => item.id).filter(Boolean));
+    const newerLive = (state.messages[roomId] || []).filter(
+      (item) => item.live && !seenIds.has(item.id) && (!Number.isSafeInteger(item.seq) || item.seq > lastSeq),
+    );
+    state.messages[roomId] = [...mapped, ...newerLive];
   } else {
     try {
       const msgs = await api.messages(roomId);
@@ -830,9 +840,7 @@ export function normalizeFile(raw) {
 function appendRoomEvent(roomId, event) {
   if (!state.messages[roomId]) state.messages[roomId] = [];
   const list = state.messages[roomId];
-  if (event.type === "msg" && event.id) {
-    if (list.some((m) => m.id === event.id)) return false;
-  }
+  if (event.id && list.some((m) => m.id === event.id)) return false;
   list.push(event);
   if (list.length > 1200) list.splice(0, list.length - 1200);
   return true;
@@ -1255,7 +1263,9 @@ export function applyEvent(evt) {
             const completedTools = turnToolsList.length ? [...turnToolsList] : (Array.isArray(payload?.tools) ? payload.tools : []);
             act.turnTools?.delete(speaker);
             const msg = {
-              id: uid("m"), type: "msg", speaker: String(speaker), content: body, ts: stamp,
+              id: Number.isSafeInteger(evt.seq) ? `ev_${evt.seq}` : uid("m"),
+              ...(Number.isSafeInteger(evt.seq) ? { seq: evt.seq } : {}),
+              live: true, type: "msg", speaker: String(speaker), content: body, ts: stamp,
               messageSeq: Number(payload?.seq) || null,
               evidence: normalizeEvidenceStatus(payload?.evidence),
               tools: completedTools,
@@ -1324,7 +1334,9 @@ export function applyEvent(evt) {
           const member = payload?.member || payload?.bot_id || payload?.assignee;
           if (!member) break;
           changed = appendRoomEvent(roomId, {
-            id: uid("a"), type: "assign", member: String(member), live: true,
+            id: Number.isSafeInteger(evt.seq) ? `ev_${evt.seq}` : uid("a"),
+            ...(Number.isSafeInteger(evt.seq) ? { seq: evt.seq } : {}),
+            type: "assign", member: String(member), live: true,
             from: typeof payload?.assigned_by === "string" ? payload.assigned_by : null,
             thinkingLevel: typeof payload?.thinking_level === "string" ? payload.thinking_level : null,
             task: String(payload?.task || payload?.instruction || ""),

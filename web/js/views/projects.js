@@ -2,7 +2,7 @@
 
 import { api } from "../api.js";
 import {
-  state, activeProject, projectById, createProject, activateProject, deleteProject, toggleInspector,
+  state, subscribe, activeProject, projectById, createProject, activateProject, deleteProject, toggleInspector,
 } from "../store.js";
 import {
   ICONS, $, $$, toast, openModal, closeModal, confirmDialog, escapeHtml, escapeAttr, fileName, fileBadge,
@@ -16,19 +16,21 @@ function formatBytes(n) {
   return `${(v / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function openProjectModal({ onActivated } = {}) {
+export function openProjectModal({ onActivated, initialMode = "open" } = {}) {
   const nativePicker = window.fusionDesktop?.pickWorkspaceFolder;
-  let browsePath = "";
+  let mode = initialMode === "create" ? "create" : "open";
+  let browseGeneration = 0;
   let browseOpen = false;
   let browseData = null;
   let browseLoading = false;
   let browseError = "";
+  let unsubscribe = null;
 
   const renderProjectList = () => {
     const projects = state.projects || [];
     const active = activeProject();
     if (!projects.length) {
-      return `<div class="empty-mini">还没有绑定任何项目目录，在下方添加一个本地路径开始协作。</div>`;
+      return `<div class="empty-mini">${state.ready ? "还没有绑定任何项目目录，在下方打开已有文件夹或新建工作区。" : "正在读取工作区…"}</div>`;
     }
     return projects.map((p) => {
       const isActive = active && active.id === p.id;
@@ -44,12 +46,12 @@ export function openProjectModal({ onActivated } = {}) {
           <div class="proj-row-path" title="${escapeAttr(p.root_path)}">${escapeHtml(p.root_path)}</div>
         </div>
         <div class="proj-row-actions">
-          <button class="btn xs ghost" type="button" data-proj-files="${escapeAttr(p.id)}" title="浏览项目文件">${ICONS.file} 文件</button>
+          ${p.exists !== false ? `<button class="btn xs ghost" type="button" data-proj-files="${escapeAttr(p.id)}" title="浏览项目文件">${ICONS.file} 文件</button>` : ""}
           ${isActive
             ? `<span class="proj-active-check" title="当前项目">${ICONS.check}</span>`
-            : `<button class="btn xs" type="button" data-proj-use="${escapeAttr(p.id)}">切换</button>`}
+            : p.exists !== false ? `<button class="btn xs" type="button" data-proj-use="${escapeAttr(p.id)}">切换</button>` : ""}
           ${projects.length > 1
-            ? `<button class="btn xs ghost danger" type="button" data-proj-del="${escapeAttr(p.id)}" title="移除项目绑定" aria-label="移除">${ICONS.trash}</button>`
+            ? `<button class="btn xs ghost danger" type="button" data-proj-del="${escapeAttr(p.id)}" title="从列表移除（保留磁盘文件）" aria-label="移除 ${escapeAttr(p.name)}">${ICONS.trash}</button>`
             : ""}
         </div>
       </div>`;
@@ -95,49 +97,112 @@ export function openProjectModal({ onActivated } = {}) {
       <div class="modal-head">
         <div>
           <h2 id="project-modal-title">项目工作目录</h2>
-        <p>绑定本地代码仓或资料目录，作为相关群聊和私聊的默认工作目录。</p>
+          <p>绑定已有代码仓或新建工作区目录，作为任务、群聊与私聊的默认工作目录。</p>
         </div>
         <span class="spacer"></span>
-        <button class="modal-close" data-close aria-label="关闭">${ICONS.close}</button>
+        <button class="modal-close" type="button" data-close aria-label="关闭">${ICONS.close}</button>
       </div>
       <div class="modal-body proj-modal-body">
         <div class="section-label is-first">已绑定项目 <span class="count" id="proj-count">${(state.projects || []).length}</span></div>
         <div class="proj-list" id="proj-list">${renderProjectList()}</div>
 
-        <div class="section-label">绑定新项目目录</div>
-        <div class="proj-create-box">
-          <div class="proj-form-grid">
+        <div class="proj-add-head">
+          <div class="section-label">添加工作目录</div>
+          <div class="seg" role="group" aria-label="添加方式" id="proj-mode-seg">
+            <button type="button" id="proj-open" class="${mode === "open" ? "is-on" : ""}" aria-pressed="${mode === "open"}">打开已有文件夹</button>
+            <button type="button" id="proj-new" class="${mode === "create" ? "is-on" : ""}" aria-pressed="${mode === "create"}">新建工作区</button>
+          </div>
+        </div>
+        <form class="proj-create-box" id="proj-form" novalidate>
+          <div class="proj-form-grid" id="proj-meta-grid">
             <div class="field">
-              <label for="proj-name">项目名称</label>
-              <input class="input" id="proj-name" placeholder="例如：my-webapp（留空自动取目录名）" maxlength="50">
+              <label for="proj-name" id="proj-name-label">项目名称</label>
+              <input class="input" id="proj-name" placeholder="例如：my-webapp（留空自动取目录名）" maxlength="80" autocomplete="off">
             </div>
-            <div class="field">
+            <div class="field" id="proj-desc-field">
               <label for="proj-desc">备注说明（可选）</label>
-              <input class="input" id="proj-desc" placeholder="技术栈、目标或注意事项" maxlength="120">
+              <input class="input" id="proj-desc" placeholder="技术栈、目标或注意事项" maxlength="120" autocomplete="off">
             </div>
           </div>
           <div class="field">
-            <label for="proj-path">本地目录路径</label>
+            <label for="proj-path" id="proj-path-label">本地目录路径</label>
             <div class="proj-path-row">
-              <input class="input is-mono" id="proj-path" placeholder="输入绝对路径，例如 /workspace/my-project" spellcheck="false">
+              <input class="input is-mono" id="proj-path" placeholder="输入完整路径，或点击右侧选择" spellcheck="false" autocomplete="off" aria-describedby="proj-help">
               <button class="btn sm" type="button" id="proj-browse-btn">${ICONS.folderOpen} ${nativePicker ? "选择文件夹…" : "浏览目录"}</button>
             </div>
+            <span class="field-hint" id="proj-help">直接使用所选文件夹，不会复制或移动原文件。</span>
           </div>
           <div id="proj-browser-slot"></div>
+          <div class="appr-error" id="proj-error" role="alert" hidden></div>
           <div class="proj-form-foot">
-            <label class="proj-check-label">
+            <label class="proj-check-label" id="proj-create-missing-wrap">
               <input type="checkbox" id="proj-create-missing">
               <span>若路径不存在则自动创建该目录</span>
             </label>
-            <button class="btn primary sm" type="button" id="proj-submit">${ICONS.plus} 绑定并设为当前项目</button>
+            <span class="spacer"></span>
+            <button class="btn primary sm" type="submit" id="proj-submit">${ICONS.plus} 绑定并设为当前项目</button>
           </div>
-        </div>
+        </form>
       </div>
       <div class="modal-foot">
-        <button class="btn ghost" data-close>关闭</button>
+        <button class="btn ghost" type="button" data-close>关闭</button>
       </div>
     </div>`, {
+    onClose() {
+      unsubscribe?.();
+      browseGeneration++;
+    },
     onMount(root) {
+      const form = $("#proj-form", root);
+      const nameInput = $("#proj-name", root);
+      const descInput = $("#proj-desc", root);
+      const descField = $("#proj-desc-field", root);
+      const pathInput = $("#proj-path", root);
+      const nameLabel = $("#proj-name-label", root);
+      const pathLabel = $("#proj-path-label", root);
+      const helpEl = $("#proj-help", root);
+      const errorEl = $("#proj-error", root);
+      const createMissingWrap = $("#proj-create-missing-wrap", root);
+      const submitBtn = $("#proj-submit", root);
+      const openModeBtn = $("#proj-open", root);
+      const newModeBtn = $("#proj-new", root);
+
+      const showError = (msg = "") => {
+        if (!errorEl) return;
+        errorEl.textContent = msg;
+        errorEl.hidden = !msg;
+      };
+
+      const applyMode = (nextMode, { focus = false } = {}) => {
+        const changed = mode !== nextMode;
+        mode = nextMode;
+        const creating = mode === "create";
+        if (changed) {
+          pathInput.value = "";
+          browseOpen = false;
+          browseGeneration++;
+          redrawBrowser();
+        }
+        showError();
+        openModeBtn.classList.toggle("is-on", !creating);
+        openModeBtn.setAttribute("aria-pressed", String(!creating));
+        newModeBtn.classList.toggle("is-on", creating);
+        newModeBtn.setAttribute("aria-pressed", String(creating));
+        nameLabel.textContent = creating ? "工作区名称" : "项目名称";
+        nameInput.placeholder = creating ? "例如：项目笔记（必填，不可含特殊符号）" : "例如：my-webapp（留空自动取目录名）";
+        nameInput.required = creating;
+        descField.hidden = creating;
+        createMissingWrap.hidden = creating;
+        pathLabel.textContent = creating ? "保存位置（可选）" : "本地目录路径";
+        pathInput.placeholder = creating ? "留空将保存在默认 workspaces 目录" : "输入完整路径，或点击右侧选择";
+        pathInput.required = !creating;
+        helpEl.textContent = creating
+          ? "会在所选保存位置下新建同名文件夹，不会覆盖已有目录。"
+          : "直接使用所选文件夹，不会复制或移动原文件。";
+        submitBtn.innerHTML = creating ? `${ICONS.plus} 创建并打开工作区` : `${ICONS.plus} 绑定并设为当前项目`;
+        if (focus) (creating ? nameInput : pathInput).focus();
+      };
+
       const redrawList = () => {
         const listEl = $("#proj-list", root);
         const countEl = $("#proj-count", root);
@@ -156,28 +221,30 @@ export function openProjectModal({ onActivated } = {}) {
         $("#fs-pick-current", slot)?.addEventListener("click", () => {
           const picked = browseData?.current || browseData?.path || "";
           if (picked) {
-            const pathInput = $("#proj-path", root);
-            const nameInput = $("#proj-name", root);
-            if (pathInput) pathInput.value = picked;
-            if (nameInput && !nameInput.value.trim()) {
+            pathInput.value = picked;
+            if (mode === "open" && !nameInput.value.trim()) {
               nameInput.value = fileName(picked);
             }
             browseOpen = false;
             redrawBrowser();
+            submitBtn.focus();
           }
         });
       };
 
       const loadBrowse = async (targetPath = "") => {
+        const gen = ++browseGeneration;
         browseOpen = true;
         browseLoading = true;
         browseError = "";
         redrawBrowser();
         try {
-          browseData = await api.fsBrowse(targetPath);
-          browsePath = browseData?.current || browseData?.path || targetPath;
+          const data = await api.fsBrowse(targetPath);
+          if (gen !== browseGeneration) return;
+          browseData = data;
           browseLoading = false;
         } catch (err) {
+          if (gen !== browseGeneration) return;
           browseLoading = false;
           browseError = err?.message || "目录读取失败";
         }
@@ -189,15 +256,16 @@ export function openProjectModal({ onActivated } = {}) {
           btn.addEventListener("click", async () => {
             const id = btn.dataset.projUse;
             btn.disabled = true;
+            showError();
             try {
               await activateProject(id);
               const proj = projectById(id);
               toast(`当前项目已切换为 ${proj?.name || id}`, "success");
-              redrawList();
+              closeModal();
               if (onActivated) onActivated(proj);
             } catch (err) {
               btn.disabled = false;
-              toast(`切换失败：${err.message}`, "error");
+              showError(err.message || "切换项目失败");
             }
           });
         });
@@ -222,80 +290,98 @@ export function openProjectModal({ onActivated } = {}) {
               danger: true,
             });
             if (!ok) {
-              openProjectModal({ onActivated });
+              openProjectModal({ onActivated, initialMode: mode });
               return;
             }
             try {
               await deleteProject(id);
               toast(`已移除项目「${proj?.name || id}」`);
-              openProjectModal({ onActivated });
+              openProjectModal({ onActivated, initialMode: mode });
             } catch (err) {
               toast(`移除失败：${err.message}`, "error");
-              openProjectModal({ onActivated });
+              openProjectModal({ onActivated, initialMode: mode });
             }
           });
         });
       };
 
+      let lastRows = state.projects;
+      let lastActiveId = state.activeProjectId;
+      let wasReady = state.ready;
+      unsubscribe = subscribe(() => {
+        if (lastRows === state.projects && lastActiveId === state.activeProjectId && wasReady === state.ready) return;
+        lastRows = state.projects;
+        lastActiveId = state.activeProjectId;
+        wasReady = state.ready;
+        redrawList();
+      });
+
+      openModeBtn.addEventListener("click", () => applyMode("open", { focus: true }));
+      newModeBtn.addEventListener("click", () => applyMode("create", { focus: true }));
       $$("[data-close]", root).forEach((b) => b.addEventListener("click", closeModal));
       bindListActions();
+      applyMode(mode);
 
       $("#proj-browse-btn", root)?.addEventListener("click", async (event) => {
+        showError();
         if (nativePicker) {
           const button = event.currentTarget;
           button.disabled = true;
           try {
             const selected = await nativePicker();
-            if (selected && button.isConnected) $("#proj-path", root).value = selected;
+            if (selected && button.isConnected) pathInput.value = selected;
           } catch {
-            if (button.isConnected) toast("打不开系统文件夹窗口。可以直接输入目录路径。", "error");
+            if (button.isConnected) showError("打不开系统文件夹窗口。可以直接输入完整目录路径。");
           } finally {
-            if (button.isConnected && !button.closest("[inert]")) { button.disabled = false; button.focus({ preventScroll: true }); }
+            if (button.isConnected && !button.closest("[inert]")) {
+              button.disabled = false;
+              button.focus({ preventScroll: true });
+            }
           }
           return;
         }
         if (browseOpen) {
           browseOpen = false;
+          browseGeneration++;
           redrawBrowser();
           return;
         }
-        const curInput = $("#proj-path", root)?.value?.trim() || activeProject()?.root_path || "";
+        const curInput = pathInput.value.trim() || (mode === "open" ? activeProject()?.root_path || "" : "");
         loadBrowse(curInput);
       });
 
-      $("#proj-submit", root)?.addEventListener("click", async (ev) => {
-        const btn = ev.currentTarget;
-        const rootPath = $("#proj-path", root)?.value?.trim() || "";
-        const name = $("#proj-name", root)?.value?.trim() || "";
-        const description = $("#proj-desc", root)?.value?.trim() || "";
+      form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        if (submitBtn.disabled) return;
+        showError();
+        const creating = mode === "create";
+        const rootPath = pathInput.value.trim();
+        const name = nameInput.value.trim();
+        const description = descInput.value.trim();
         const createIfMissing = Boolean($("#proj-create-missing", root)?.checked);
-        if (!rootPath) {
-          toast("请先输入或浏览选择本地目录路径", "error");
-          $("#proj-path", root)?.focus();
+        if (creating && !name) {
+          showError("请先输入工作区名称。");
+          nameInput.focus();
           return;
         }
-        btn.disabled = true;
+        if (!creating && !rootPath) {
+          showError("请先输入或选择本地目录路径。");
+          pathInput.focus();
+          return;
+        }
+        submitBtn.disabled = true;
         try {
-          const created = await createProject({
-            name: name || undefined,
-            root_path: rootPath,
-            description,
-            create_if_missing: createIfMissing,
-            activate: true,
-          });
-          toast(`已绑定项目「${created?.name || fileName(rootPath)}」`, "success");
-          $("#proj-name", root).value = "";
-          $("#proj-path", root).value = "";
-          $("#proj-desc", root).value = "";
-          browseOpen = false;
-          redrawBrowser();
-          redrawList();
+          const payload = creating
+            ? { mode: "create", name, parent_path: rootPath || undefined, activate: true }
+            : { name: name || undefined, root_path: rootPath, description, create_if_missing: createIfMissing, activate: true };
+          const created = await createProject(payload);
+          toast(creating ? `已创建并打开「${created?.name || name}」` : `已绑定项目「${created?.name || fileName(rootPath)}」`, "success");
           closeModal();
           if (onActivated) onActivated(created);
         } catch (err) {
-          toast(`绑定失败：${err.message}`, "error");
+          showError(err.message || (creating ? "创建工作区失败。" : "绑定目录失败。"));
         } finally {
-          btn.disabled = false;
+          submitBtn.disabled = false;
         }
       });
     },

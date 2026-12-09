@@ -69,23 +69,12 @@ let extState = {
   plugins: [],
 };
 
-let perfPollTimer = null;
 let perfChartsModPromise = null;
 let perfChartsMod = null;
 let perfMountEl = null;
-let perfState = {
-  paused: false,
-  loading: false,
-  error: "",
-  data: null,
-  cdriveAudit: null,
-};
+const perfState = { error: "" };
 
 function stopPerfMonitor() {
-  if (perfPollTimer) {
-    clearInterval(perfPollTimer);
-    perfPollTimer = null;
-  }
   if (perfMountEl && perfChartsMod?.unmountPerfCharts) {
     perfChartsMod.unmountPerfCharts(perfMountEl);
   }
@@ -196,8 +185,7 @@ export function openSettings(opts = {}) {
   };
 
   const ensureMemory = () => {
-    if (memoryViewState.loading) return;
-    if (memoryViewState.loaded && !memoryViewState.error) return;
+    if (memoryViewState.loading || memoryViewState.loaded) return;
     memoryViewState.loading = true;
     api.memory(50).then((res) => {
       memoryViewState.loaded = true;
@@ -205,12 +193,12 @@ export function openSettings(opts = {}) {
       memoryViewState.entries = Array.isArray(res?.entries) ? res.entries : [];
       memoryViewState.stats = res?.stats || null;
       memoryViewState.error = "";
-      if (tab === "memory") render();
+      if (tab === "memory" && backdrop.isConnected) render();
     }).catch((err) => {
       memoryViewState.loaded = true;
       memoryViewState.loading = false;
       memoryViewState.error = err?.message || "记忆服务不可用";
-      if (tab === "memory") render();
+      if (tab === "memory" && backdrop.isConnected) render();
     });
   };
 
@@ -225,6 +213,7 @@ export function openSettings(opts = {}) {
     const restoreFocus = !shell.childElementCount || hadFocus;
     const content = contentFor(tab, selectedBot, { close, approvalRoomId, rerender: render, setTab: (t) => { tab = t; render(); }, setBot: (id) => { selectedBot = id; render(); } });
     const pending = pendingApprovalCount();
+    const activeNav = tab === "perf" ? "about" : tab;
     const proposed = Number(state.skillProposals?.report?.proposed || 0);
     const badgeFor = (n) => {
       if (n.id === "approvals" && pending) return `<span class="nav-count">${pending > 99 ? "99+" : pending}</span>`;
@@ -234,8 +223,8 @@ export function openSettings(opts = {}) {
     shell.innerHTML = `
       <aside class="settings-nav">
         <h2>设置</h2>
-        ${NAV.map((n) => `<button class="${tab === n.id ? "is-on" : ""}" data-tab="${n.id}" aria-pressed="${tab === n.id}">${n.icon}<span>${n.label}</span>${badgeFor(n)}</button>`).join("")}
-        <div class="nav-foot">AgentFusion ${escapeHtml(state.health?.version || "0.1.0")}<br>pi 内核 · 本地工作台 · 模型请求发送至所选服务</div>
+        ${NAV.filter((n) => n.id !== "perf").map((n) => `<button class="${activeNav === n.id ? "is-on" : ""}" data-tab="${n.id}" aria-pressed="${activeNav === n.id}">${n.icon}<span>${n.label}</span>${badgeFor(n)}</button>`).join("")}
+        <div class="nav-foot">AgentFusion ${escapeHtml(state.health?.version || "0.1.0")}<br>本地工作台 · 模型请求发送至所选服务</div>
       </aside>
       <section class="settings-main">
         ${content}
@@ -243,7 +232,25 @@ export function openSettings(opts = {}) {
     $$("[data-tab]", shell).forEach((btn) => btn.addEventListener("click", () => { tab = btn.dataset.tab; render(); }));
     $("[data-settings-close]", shell)?.addEventListener("click", close);
     $("[data-appr-show-all]", shell)?.addEventListener("click", () => { approvalRoomId = null; render(); });
-    bindContent(shell, { close, rerender: render, connectionNotice, setConnectionNotice: (notice) => { connectionNotice = notice; }, tab, selectedBot, setBot: (id) => { selectedBot = id; render(); }, reloadExtensions: () => ensureExtensions(true) });
+    bindContent(shell, {
+      close,
+      rerender: render,
+      setTab: (next) => { tab = next; render(); },
+      retryMemory: () => {
+        if (memoryViewState.loading) return;
+        memoryViewState.loaded = false;
+        memoryViewState.query = "";
+        memoryViewState.results = null;
+        memoryViewState.error = "";
+        render();
+      },
+      connectionNotice,
+      setConnectionNotice: (notice) => { connectionNotice = notice; },
+      tab,
+      selectedBot,
+      setBot: (id) => { selectedBot = id; render(); },
+      reloadExtensions: () => ensureExtensions(true),
+    });
     if (restoreFocus) {
       const nextFocus = $$("[data-tab]", shell).find((button) => button.dataset.tab === activeTab)
         || $(".settings-head h2", shell) || $("[data-settings-close]", shell);
@@ -635,115 +642,63 @@ function normalizeOptimizationMetrics(opt = {}) {
 }
 
 function perfTab() {
-  const d = perfState.data || {};
-  const cur = d.current || {};
-  const sum = d.summary || {};
-  const sys = d.system || {};
-  const opt = normalizeOptimizationMetrics(d.optimization || {});
-  const iso = resolveCDriveIsolation(d);
-  const memPct = Number(cur.mem_pct || 0).toFixed(1);
-  const memDetail = cur.mem_total_mb
-    ? `${Math.round(cur.mem_used_mb || 0)} / ${Math.round(cur.mem_total_mb)} MB`
-    : "正在采样…";
-  const rssMb = Number(cur.proc_rss_mb || 0).toFixed(1);
-  const heapDetail = cur.heap_total_mb
-    ? `V8 堆 ${Number(cur.heap_used_mb || 0).toFixed(1)} / ${Number(cur.heap_total_mb).toFixed(0)} MB`
-    : "Node 进程驻留内存";
-  const tpsVal = Number(cur.tps || 0).toFixed(1);
-  const tpsSub = `均值 ${Number(sum.avg_tps || 0).toFixed(1)} · 峰值 ${Number(sum.peak_tps || 0).toFixed(1)} tok/s`;
-  const ttftVal = Math.round(sum.avg_ttft_ms || cur.ttft_ms || 0);
-  const meterCls = opt.hitPct == null ? "" : opt.hitPct >= 90 ? " is-high" : opt.hitPct >= 50 ? "" : " is-mid";
-
   return `
-    ${header("性能监控", "实时系统内存、DeepSeek KV-Cache 命中率、C: 盘隔离与吞吐遥测")}
+    ${header("运行诊断", "按需查看本机内存、响应延迟与实测请求记录")}
     <div class="settings-body">
       <div class="perf-toolbar">
-        <div class="perf-live-badge${perfState.paused ? " is-paused" : ""}" id="perf-live-badge">
-          <span class="perf-live-dot"></span>
-          <span id="perf-live-text">${perfState.paused ? "已暂停采样" : "每 2 秒实时采样"}</span>
-        </div>
         <span class="spacer"></span>
-        <button class="btn sm" type="button" id="perf-pause-btn">${perfState.paused ? "恢复监控" : "暂停"}</button>
-        <button class="btn sm" type="button" id="perf-refresh-btn">${ICONS.refresh} 立即采样</button>
+        <button class="btn sm" type="button" id="perf-refresh-btn">${ICONS.refresh} 刷新</button>
       </div>
-
-      ${perfState.error ? `<div class="appr-error" id="perf-error">性能采集失败：${escapeHtml(perfState.error)}</div>` : `<div class="appr-error" id="perf-error" hidden></div>`}
-
-      <div class="iso-banner ${iso.ok ? "is-pass" : "is-warn"}" id="perf-iso-banner">
-        <div class="iso-left">
-          <span class="iso-ico" aria-hidden="true">${ICONS.hardDrive}</span>
-          <div class="iso-copy">
-            <div class="iso-title">
-              <span>${escapeHtml(iso.label)}</span>
-              <span class="tag is-xs ${iso.ok ? "green" : "amber"}">${escapeHtml(iso.score)}</span>
+      <p class="set-desc" id="perf-loading" role="status">正在读取运行状态…</p>
+      <div class="appr-error" id="perf-error" role="status" hidden></div>
+      <div id="perf-results" hidden>
+        <div class="stat-grid perf-kpi-grid">
+          <div class="stat-card">
+            <div class="stat-label">系统内存</div>
+            <div class="stat-value"><span id="perf-kpi-mem">—</span><small>%</small></div>
+            <div class="stat-sub" id="perf-kpi-mem-sub"></div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">应用内存</div>
+            <div class="stat-value"><span id="perf-kpi-rss">—</span><small>MB</small></div>
+            <div class="stat-sub" id="perf-kpi-rss-sub"></div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">生成速度</div>
+            <div class="stat-value"><span id="perf-kpi-tps">—</span><small>tok/s</small></div>
+            <div class="stat-sub" id="perf-kpi-tps-sub"></div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">首次响应</div>
+            <div class="stat-value"><span id="perf-kpi-ttft">—</span><small>ms</small></div>
+            <div class="stat-sub" id="perf-kpi-turns-sub"></div>
+          </div>
+        </div>
+        <div class="perf-charts-host" id="perf-charts-root"></div>
+        <div class="settings-section">
+          <h3>请求记录</h3>
+          <div class="opt-kpi-grid">
+            <div class="opt-kpi-card">
+              <div class="opt-kpi-k">缓存命中率</div>
+              <div class="opt-kpi-v" id="perf-opt-cache-rate">—</div>
+              <div class="opt-kpi-sub" id="perf-opt-cache-sub"></div>
             </div>
-            <div class="iso-path" title="${escapeAttr(iso.detail)}">数据与缓存根路径：${escapeHtml(iso.detail)}</div>
+            <div class="opt-kpi-card">
+              <div class="opt-kpi-k">工具调用成功率</div>
+              <div class="opt-kpi-v" id="perf-opt-tool-acc">—</div>
+              <div class="opt-kpi-sub" id="perf-opt-tool-sub"></div>
+            </div>
           </div>
         </div>
-      </div>
-
-      <div class="stat-grid perf-kpi-grid">
-        <div class="stat-card">
-          <div class="stat-label">系统内存使用率</div>
-          <div class="stat-value"><span id="perf-kpi-mem">${memPct}</span><small>%</small></div>
-          <div class="stat-sub" id="perf-kpi-mem-sub">${escapeHtml(memDetail)}</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-label">进程驻留内存 (RSS)</div>
-          <div class="stat-value"><span id="perf-kpi-rss">${rssMb}</span><small>MB</small></div>
-          <div class="stat-sub" id="perf-kpi-rss-sub">${escapeHtml(heapDetail)}</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-label">Token 处理速度</div>
-          <div class="stat-value"><span id="perf-kpi-tps">${tpsVal}</span><small>tok/s</small></div>
-          <div class="stat-sub" id="perf-kpi-tps-sub">${escapeHtml(tpsSub)}</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-label">平均首字延迟</div>
-          <div class="stat-value"><span id="perf-kpi-ttft">${ttftVal}</span><small>ms</small></div>
-          <div class="stat-sub" id="perf-kpi-turns-sub">${Number(sum.active_turns || 0)} 路活跃 · 累计 ${formatTokens(sum.total_tokens || 0)} tok</div>
-        </div>
-      </div>
-
-      <div class="perf-charts-host" id="perf-charts-root">
-        <div class="empty-mini">正在初始化 Recharts 实时图表…</div>
-      </div>
-
-      <div class="settings-section">
-        <h3>DeepSeek KV-Cache 与工具调用优化（dsh 对标指标）</h3>
-        <div class="opt-kpi-grid">
-          <div class="opt-kpi-card">
-            <div class="opt-kpi-k"><span>KV-Cache 命中率</span><span class="tag is-xs">目标 ≥95%</span></div>
-            <div class="opt-kpi-v${opt.hitPct != null && opt.hitPct >= 90 ? " is-good" : " is-data"}" id="perf-opt-cache-rate">${opt.hitPct != null ? `${opt.hitPct.toFixed(1)}%` : "--"}</div>
-            <div class="kv-meter-track"><span class="kv-meter-fill${meterCls}" id="perf-opt-cache-meter" style="width:${opt.hitPct != null ? Math.round(opt.hitPct) : 0}%"></span></div>
-            <div class="opt-kpi-sub" id="perf-opt-cache-sub">${opt.promptTokens ? `命中 ${formatTokens(opt.cacheRead)} / ${formatTokens(opt.promptTokens)} tok` : "等待模型请求"}</div>
-          </div>
-          <div class="opt-kpi-card">
-            <div class="opt-kpi-k"><span>KV 前缀稳定度</span></div>
-            <div class="opt-kpi-v${opt.prefixBusts === 0 ? " is-good" : " is-warn"}" id="perf-opt-prefix">${opt.prefixStab.toFixed(1)}%</div>
-            <div class="opt-kpi-sub" id="perf-opt-prefix-sub">${opt.prefixReqs} 次校验 · ${opt.prefixBusts} 次失效</div>
-          </div>
-          <div class="opt-kpi-card">
-            <div class="opt-kpi-k"><span>缓存节省估算</span></div>
-            <div class="opt-kpi-v is-good" id="perf-opt-savings">${opt.costSavingsPct != null ? `${opt.costSavingsPct.toFixed(1)}%` : "--"}</div>
-            <div class="opt-kpi-sub" id="perf-opt-savings-sub">${opt.cacheRead ? `已复用 ${formatTokens(opt.cacheRead)} tok 预填充` : "开启会话后自动统计"}</div>
-          </div>
-          <div class="opt-kpi-card">
-            <div class="opt-kpi-k"><span>工具准确率与纠偏</span></div>
-            <div class="opt-kpi-v" id="perf-opt-tool-acc">${opt.toolAcc != null ? `${opt.toolAcc.toFixed(1)}%` : "--"}</div>
-            <div class="opt-kpi-sub" id="perf-opt-tool-sub">${opt.toolOk}/${opt.toolTotal} 成功 · 纠偏 ${opt.repairs} 次</div>
-          </div>
-        </div>
-      </div>
-
-      <div class="settings-section">
-        <h3>运行环境</h3>
-        <div class="set-card">
-          <div class="engine-grid perf-sys-grid">
-            <div class="engine-kv"><div class="k">运行平台</div><div class="v is-text" id="perf-sys-platform">${escapeHtml(sys.platform ? `${sys.platform} (${sys.arch || ""})` : "检测中…")}</div></div>
-            <div class="engine-kv"><div class="k">Node 运行时</div><div class="v" id="perf-sys-node">${escapeHtml(sys.node_version || "-")}</div></div>
-            <div class="engine-kv"><div class="k">CPU 核心 / 1m 负载</div><div class="v" id="perf-sys-cpu">${sys.cpu_count ? `${sys.cpu_count} 核 · ${Number(cur.cpu_load_1m || 0).toFixed(2)}` : "-"}</div></div>
-            <div class="engine-kv"><div class="k">服务已运行</div><div class="v" id="perf-sys-uptime">${sys.uptime_ms ? formatUptime(sys.uptime_ms) : "-"}</div></div>
+        <div class="settings-section">
+          <h3>运行环境</h3>
+          <div class="set-card">
+            <div class="engine-grid perf-sys-grid">
+              <div class="engine-kv"><div class="k">运行平台</div><div class="v is-text" id="perf-sys-platform">—</div></div>
+              <div class="engine-kv"><div class="k">Node 运行时</div><div class="v" id="perf-sys-node">—</div></div>
+              <div class="engine-kv"><div class="k">CPU 核心 / 1m 负载</div><div class="v" id="perf-sys-cpu">—</div></div>
+              <div class="engine-kv"><div class="k">服务已运行</div><div class="v" id="perf-sys-uptime">—</div></div>
+            </div>
           </div>
         </div>
       </div>
@@ -1339,16 +1294,33 @@ function aboutTab() {
         <div class="set-row"><div class="set-copy"><div class="set-name">模型网关</div><div class="set-desc is-mono">${escapeHtml(gateway || "http://127.0.0.1:3425/v1")}</div></div></div>
         <div class="set-row"><div class="set-copy"><div class="set-name">致谢</div><div class="set-desc">群聊协作模型参考 DS-Bot 的公开设计；图标与界面体系为项目原创</div></div></div>
       </div>
+      <div class="set-card">
+        <div class="set-row">
+          <div class="set-copy"><div class="set-name">问题排查</div><div class="set-desc">按需查看本机运行状态或历史用量记录</div></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn sm" id="about-diagnostics">运行诊断</button>
+            <button type="button" class="btn sm" id="about-usage">使用记录</button>
+          </div>
+        </div>
+      </div>
     </div>`;
 }
 
 function bindContent(root, ctx) {
+  if (ctx.tab === "about") {
+    $("#about-diagnostics", root)?.addEventListener("click", () => ctx.setTab("perf"));
+    $("#about-usage", root)?.addEventListener("click", () => ctx.setTab("usage"));
+  }
   if (ctx.tab === "perf") {
     const chartsHost = $("#perf-charts-root", root);
     perfMountEl = chartsHost;
 
     const patchDom = (data) => {
       if (!data || !root.isConnected) return;
+      const results = $("#perf-results", root);
+      const loading = $("#perf-loading", root);
+      if (results) results.hidden = false;
+      if (loading) loading.hidden = true;
       const cur = data.current || {};
       const sum = data.summary || {};
       const opt = normalizeOptimizationMetrics(data.optimization || {});
@@ -1362,44 +1334,19 @@ function bindContent(root, ctx) {
       setTxt("#perf-kpi-tps-sub", `均值 ${Number(sum.avg_tps || 0).toFixed(1)} · 峰值 ${Number(sum.peak_tps || 0).toFixed(1)} tok/s`);
       setTxt("#perf-kpi-ttft", Math.round(sum.avg_ttft_ms || cur.ttft_ms || 0));
       setTxt("#perf-kpi-turns-sub", `${Number(sum.active_turns || 0)} 路活跃 · 累计 ${formatTokens(sum.total_tokens || 0)} tok`);
-      setTxt("#perf-opt-cache-rate", opt.hitPct != null ? `${opt.hitPct.toFixed(1)}%` : "--");
+      setTxt("#perf-opt-cache-rate", opt.hitPct != null ? `${opt.hitPct.toFixed(1)}%` : "—");
       setTxt("#perf-opt-cache-sub", opt.promptTokens ? `命中 ${formatTokens(opt.cacheRead)} / ${formatTokens(opt.promptTokens)} tok` : "等待模型请求");
-      const meterEl = $("#perf-opt-cache-meter", root);
-      if (meterEl) {
-        meterEl.style.width = `${opt.hitPct != null ? Math.round(opt.hitPct) : 0}%`;
-        meterEl.classList.toggle("is-high", opt.hitPct != null && opt.hitPct >= 90);
-        meterEl.classList.toggle("is-mid", opt.hitPct != null && opt.hitPct < 50);
-      }
-      setTxt("#perf-opt-prefix", `${opt.prefixStab.toFixed(1)}%`);
-      setTxt("#perf-opt-prefix-sub", `${opt.prefixReqs} 次校验 · ${opt.prefixBusts} 次失效`);
-      setTxt("#perf-opt-savings", opt.costSavingsPct != null ? `${opt.costSavingsPct.toFixed(1)}%` : "--");
-      setTxt("#perf-opt-savings-sub", opt.cacheRead ? `已复用 ${formatTokens(opt.cacheRead)} tok 预填充` : "开启会话后自动统计");
-      setTxt("#perf-opt-tool-acc", opt.toolAcc != null ? `${opt.toolAcc.toFixed(1)}%` : "--");
+      setTxt("#perf-opt-tool-acc", opt.toolAcc != null ? `${opt.toolAcc.toFixed(1)}%` : "—");
       setTxt("#perf-opt-tool-sub", `${opt.toolOk}/${opt.toolTotal} 成功 · 纠偏 ${opt.repairs} 次`);
-      setTxt("#perf-sys-platform", `${sys.platform || ""} (${sys.arch || ""})`);
-      setTxt("#perf-sys-node", sys.node_version || "-");
-      setTxt("#perf-sys-cpu", `${sys.cpu_count || 1} 核 · ${Number(cur.cpu_load_1m || 0).toFixed(2)}`);
-      setTxt("#perf-sys-uptime", formatUptime(sys.uptime_ms || 0));
-
-      const iso = resolveCDriveIsolation(data);
-      const isoBanner = $("#perf-iso-banner", root);
-      if (isoBanner) {
-        isoBanner.className = `iso-banner ${iso.ok ? "is-pass" : "is-warn"}`;
-        const titleSpan = isoBanner.querySelector(".iso-title span:first-child");
-        const tagSpan = isoBanner.querySelector(".iso-title .tag");
-        const pathEl = isoBanner.querySelector(".iso-path");
-        if (titleSpan) titleSpan.textContent = iso.label;
-        if (tagSpan) {
-          tagSpan.className = `tag is-xs ${iso.ok ? "green" : "amber"}`;
-          tagSpan.textContent = iso.score;
-        }
-        if (pathEl) pathEl.textContent = `数据与缓存根路径：${iso.detail}`;
-      }
+      setTxt("#perf-sys-platform", sys.platform ? `${sys.platform} (${sys.arch || ""})` : "—");
+      setTxt("#perf-sys-node", sys.node_version || "—");
+      setTxt("#perf-sys-cpu", sys.cpu_count ? `${sys.cpu_count} 核 · ${Number(cur.cpu_load_1m || 0).toFixed(2)}` : "—");
+      setTxt("#perf-sys-uptime", sys.uptime_ms ? formatUptime(sys.uptime_ms) : "—");
 
       const errEl = $("#perf-error", root);
       if (errEl) {
         errEl.hidden = !perfState.error;
-        if (perfState.error) errEl.textContent = `性能采集失败：${perfState.error}`;
+        if (perfState.error) errEl.textContent = `无法读取运行状态：${perfState.error}`;
       }
 
       if (chartsHost && chartsHost.isConnected && perfChartsMod?.mountPerfCharts) {
@@ -1419,56 +1366,22 @@ function bindContent(root, ctx) {
       }
       try {
         const [data] = await Promise.all([api.perf(), loadPerfChartsModule()]);
-        perfState.data = data;
         perfState.error = "";
         patchDom(data);
       } catch (err) {
-        perfState.error = err?.message || "无法获取性能数据";
-        const iso = resolveCDriveIsolation(data);
-      const isoBanner = $("#perf-iso-banner", root);
-      if (isoBanner) {
-        isoBanner.className = `iso-banner ${iso.ok ? "is-pass" : "is-warn"}`;
-        const titleSpan = isoBanner.querySelector(".iso-title span:first-child");
-        const tagSpan = isoBanner.querySelector(".iso-title .tag");
-        const pathEl = isoBanner.querySelector(".iso-path");
-        if (titleSpan) titleSpan.textContent = iso.label;
-        if (tagSpan) {
-          tagSpan.className = `tag is-xs ${iso.ok ? "green" : "amber"}`;
-          tagSpan.textContent = iso.score;
-        }
-        if (pathEl) pathEl.textContent = `数据与缓存根路径：${iso.detail}`;
-      }
-
-      const errEl = $("#perf-error", root);
+        perfState.error = err?.message || "无法获取运行状态";
+        const loading = $("#perf-loading", root);
+        if (loading) loading.hidden = true;
+        const errEl = $("#perf-error", root);
         if (errEl) {
           errEl.hidden = false;
-          errEl.textContent = `性能采集失败：${perfState.error}`;
+          errEl.textContent = `无法读取运行状态：${perfState.error}`;
         }
       }
     };
 
-    $("#perf-pause-btn", root)?.addEventListener("click", (ev) => {
-      perfState.paused = !perfState.paused;
-      ev.currentTarget.textContent = perfState.paused ? "恢复监控" : "暂停";
-      const badge = $("#perf-live-badge", root);
-      const txt = $("#perf-live-text", root);
-      badge?.classList.toggle("is-paused", perfState.paused);
-      if (txt) txt.textContent = perfState.paused ? "已暂停采样" : "每 2 秒实时采样";
-      if (!perfState.paused) pollOnce();
-    });
-
     $("#perf-refresh-btn", root)?.addEventListener("click", () => pollOnce());
-
     pollOnce();
-    api.cdriveAudit().then((rep) => {
-      if (rep && typeof rep === "object") {
-        perfState.cdriveAudit = rep;
-        if (perfState.data) patchDom(perfState.data);
-      }
-    }).catch(() => { /* optional endpoint */ });
-    perfPollTimer = setInterval(() => {
-      if (!perfState.paused && !document.hidden) pollOnce();
-    }, 2000);
     return;
   }
 
@@ -2066,22 +1979,7 @@ function bindContent(root, ctx) {
     }, 220);
 
     searchInput?.addEventListener("input", runSearch);
-    $("#mem-refresh", root)?.addEventListener("click", async () => {
-      memoryViewState.loaded = false;
-      memoryViewState.query = "";
-      memoryViewState.results = null;
-      try {
-        const res = await api.memory(50);
-        memoryViewState.loaded = true;
-        memoryViewState.entries = Array.isArray(res?.entries) ? res.entries : [];
-        memoryViewState.stats = res?.stats || null;
-        memoryViewState.error = "";
-        toast("记忆库已刷新", "success");
-        ctx.rerender();
-      } catch (err) {
-        toast(`刷新失败：${err.message}`, "error");
-      }
-    });
+    $("#mem-refresh", root)?.addEventListener("click", () => ctx.retryMemory?.());
     $("#mem-list", root)?.addEventListener("click", async (ev) => {
       const delBtn = ev.target.closest("[data-mem-del]");
       if (!delBtn) return;

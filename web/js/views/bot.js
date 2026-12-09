@@ -10,6 +10,7 @@ import {
 import { avatar, userAvatar, profileFor, escapeHtml } from "../avatars.js";
 import {
   ICONS, formatTokens, $, $$, toast, escapeAttr, formatTime, scrollToBottom, isNearBottom, confirmDialog,
+  bindFencedCodeCopy,
 } from "../ui.js";
 import {
   buildModelSelectOptionsHTML, promptCustomModel, CUSTOM_MODEL_VALUE, formatModelShort,
@@ -396,27 +397,7 @@ export class BotView {
     this.bindToolCards(feedEl);
     bindThinkingPanels(feedEl);
     ensureThinkingTicker();
-    $$(".code-copy", feedEl).forEach((btn) => {
-      btn.onclick = async (ev) => {
-        ev.stopPropagation();
-        const codeText = btn.closest(".code-block")?.querySelector("pre code")?.innerText
-          || btn.closest(".code-block")?.querySelector("pre")?.innerText
-          || "";
-        try {
-          await navigator.clipboard.writeText(codeText);
-          btn.classList.add("is-copied");
-          const label = btn.querySelector(".code-copy-text");
-          if (label) label.textContent = "已复制";
-          toast("代码已复制", "success");
-          setTimeout(() => {
-            btn.classList.remove("is-copied");
-            if (label) label.textContent = "复制";
-          }, 1500);
-        } catch {
-          toast("复制代码失败", "error");
-        }
-      };
-    });
+    bindFencedCodeCopy(feedEl);
 
     if (wasNearBottom || this.isLatched) {
       scrollToBottom(bodyEl, false);

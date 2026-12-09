@@ -165,10 +165,34 @@ export function confirmDialog({ title, body, confirm = "确认", danger = false 
       </div>`, {
       onMount(root) {
         root.querySelector('[data-act="cancel"]').onclick = () => { closeModal(); resolve(false); };
-        root.querySelector('[data-act="ok"]').onclick = () => { closeModal(); resolve(true); };
+        root.querySelector('[data-act="ok"]').onclick = () => { resolve(true); closeModal(); };
       },
       onClose() { resolve(false); },
     });
+  });
+}
+
+export function bindFencedCodeCopy(root) {
+  $$(".code-copy", root).forEach((btn) => {
+    btn.onclick = async (ev) => {
+      ev.stopPropagation();
+      const codeText = btn.closest(".code-block")?.querySelector("pre code")?.innerText
+        || btn.closest(".code-block")?.querySelector("pre")?.innerText
+        || "";
+      try {
+        await navigator.clipboard.writeText(codeText);
+        btn.classList.add("is-copied");
+        const label = btn.querySelector(".code-copy-text");
+        if (label) label.textContent = "已复制";
+        toast("代码已复制", "success");
+        setTimeout(() => {
+          btn.classList.remove("is-copied");
+          if (label) label.textContent = "复制";
+        }, 1500);
+      } catch {
+        toast("复制代码失败", "error");
+      }
+    };
   });
 }
 
@@ -217,12 +241,6 @@ export function fileExt(path = "") {
 
 export function fileBadge(path = "") {
   const ext = fileExt(path);
-  if (ext === "md") return "MD";
-  if (ext === "json") return "JSON";
-  if (ext === "py") return "PY";
-  if (ext === "js") return "JS";
-  if (ext === "ts") return "TS";
-  if (ext === "txt") return "TXT";
   return ext ? ext.toUpperCase().slice(0, 4) : "FILE";
 }
 

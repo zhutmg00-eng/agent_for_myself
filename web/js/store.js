@@ -827,17 +827,6 @@ export function normalizeFile(raw) {
   };
 }
 
-function mergeMessages(server, localCards) {
-  const merged = [...server];
-  // Keep card events that occurred after the last persisted chat message.
-  const lastTs = server.length ? new Date(server[server.length - 1].ts).getTime() : 0;
-  for (const card of localCards) {
-    if (new Date(card.ts).getTime() >= lastTs) merged.push(card);
-  }
-  merged.sort((a, b) => new Date(a.ts).getTime() - new Date(b.ts).getTime());
-  return merged;
-}
-
 function appendRoomEvent(roomId, event) {
   if (!state.messages[roomId]) state.messages[roomId] = [];
   const list = state.messages[roomId];

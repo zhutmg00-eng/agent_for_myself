@@ -11,7 +11,7 @@ import {
 import { avatar, groupAvatar, userAvatar, profileFor, escapeHtml, customAvatarUrl, roleIconSvg } from "../avatars.js";
 import {
   ICONS, $, $$, toast, openModal, closeModal, formatTime, fileName, fileBadge,
-  scrollToBottom, isNearBottom, escapeAttr, pickAvatarFile, fileToAvatarDataUrl,
+  scrollToBottom, isNearBottom, escapeAttr, pickAvatarFile, fileToAvatarDataUrl, bindFencedCodeCopy,
 } from "../ui.js";
 import { renderMarkdown } from "../markdown.js";
 import { highlightCode } from "../highlight.js";
@@ -1463,27 +1463,7 @@ export class GroupView {
     });
 
     // Fenced code blocks: header copy button with "已复制" feedback.
-    $$(".code-copy", this.el.inner).forEach((btn) => {
-      btn.onclick = async (ev) => {
-        ev.stopPropagation();
-        const codeText = btn.closest(".code-block")?.querySelector("pre code")?.innerText
-          || btn.closest(".code-block")?.querySelector("pre")?.innerText
-          || "";
-        try {
-          await navigator.clipboard.writeText(codeText);
-          btn.classList.add("is-copied");
-          const label = btn.querySelector(".code-copy-text");
-          if (label) label.textContent = "已复制";
-          toast("代码已复制", "success");
-          setTimeout(() => {
-            btn.classList.remove("is-copied");
-            if (label) label.textContent = "复制";
-          }, 1500);
-        } catch {
-          toast("复制代码失败", "error");
-        }
-      };
-    });
+    bindFencedCodeCopy(this.el.inner);
 
     // Reasoning pills: expand/collapse to review the chain of thought.
     bindThinkingPanels(this.el.inner);

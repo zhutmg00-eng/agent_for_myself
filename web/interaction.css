@@ -67,3 +67,36 @@
   .app-body .main { border-radius: 0; }
   .sidebar .chief-card { min-height: 44px; }
 }
+
+/* Desktop keeps the workspace in view; compact windows keep the focused editor. */
+.workspace-title h1 { font-size: clamp(27px, 2.65vw, 39px); }
+.task-work { border-radius: 22px; }
+.task-work[open]:not(:modal) {
+  position: relative; inset: auto; width: 100%; max-height: none;
+  margin: 0 0 22px; border-color: var(--line); box-shadow: none;
+}
+.task-work .task-compose-foot { background: var(--surface-2); padding: 10px 14px; border-radius: 0 0 21px 21px; }
+@media (min-width: 1120px) {
+  .task-work[open]:not(:modal) .task-compose-body { grid-template-columns: minmax(0, 1fr) 355px; }
+  .task-work[open]:not(:modal) .task-mode-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .task-work[open]:not(:modal) .task-dialog-head { padding-block: 13px 10px; }
+  .task-work[open]:not(:modal) .task-compose textarea { min-height: 120px; height: 126px; }
+}
+.task-work .task-start, .task-home-actions .task-link { border-radius: 12px; }
+.task-work .task-compose textarea {
+  border-radius: 14px; background: var(--surface-2);
+}
+.task-work .task-modes label {
+  border: 1px solid transparent;
+  border-radius: 12px;
+}
+.task-work .task-modes label:has(input:checked) { border-color: var(--data-border); }
+.task-template-feedback { color: var(--data); margin-block: 6px 0; font-size: 13px; }
+.task-template-feedback:empty { margin: 0; }
+.task-modes input:focus-visible, .task-compose textarea:focus-visible { outline-offset: 3px; }
+@media (prefers-reduced-motion: no-preference) {
+  .task-work[open] { animation: work-surface-in 180ms cubic-bezier(.2,.8,.2,1) both; }
+  .task-work .task-start { transition: scale 160ms cubic-bezier(.2,.8,.2,1), box-shadow 150ms ease; }
+  .task-work .task-start:active:not(:disabled) { scale: .97; transition-duration: 65ms; }
+}
+@keyframes work-surface-in { from { translate: 0 6px; } }

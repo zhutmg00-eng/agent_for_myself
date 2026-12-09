@@ -81,7 +81,7 @@ export class WorkspaceView {
           </div>
           <div class="task-home-actions">
             <button class="task-link workspace-secondary" type="button" data-action="files">${ICONS.file}项目文件</button>
-            <button class="task-start" type="button" data-action="compose" aria-haspopup="dialog" aria-keyshortcuts="Control+N Meta+N">${ICONS.plus}发起任务</button>
+            <button class="task-start" type="button" data-action="compose" aria-controls="task-create-dialog" aria-expanded="false" aria-haspopup="dialog" aria-keyshortcuts="Control+N Meta+N">${ICONS.plus}发起任务</button>
           </div>
         </header>
         <div class="workspace-deck">
@@ -133,6 +133,7 @@ export class WorkspaceView {
                     ${STARTERS.map((entry, index) => `<button type="button" data-starter="${index}">${entry[1]}</button>`).join("")}
                   </div>
                 </details>
+                <p id="task-template-feedback" class="task-template-feedback" role="status"></p>
               </div>
               <div class="task-plan">
                 <fieldset class="task-modes">
@@ -160,6 +161,10 @@ export class WorkspaceView {
       </dialog>
     </div>`;
     this.dialog = this.root.querySelector("#task-create-dialog");
+    this.root.querySelector(".workspace-sheet").insertBefore(this.dialog, this.root.querySelector(".workspace-deck"));
+    this.composeLauncher = this.root.querySelector("[data-action=compose]");
+    this.dialog.addEventListener("close", () => this.composeLauncher.setAttribute("aria-expanded", "false"));
+    this.dialog.addEventListener("keydown", this.composeKeys);
     this.prompt = this.root.querySelector("#task-prompt");
     this.prompt.value = draft.prompt;
     this.modelPicker = mountModelPicker(this.root.querySelector("#task-model"), {
@@ -192,9 +197,26 @@ export class WorkspaceView {
     this.destroyed = true;
   }
 
-  openCompose() {
-    if (!this.dialog.open) this.dialog.showModal();
+  openCompose({ dock = false } = {}) {
+    if (!this.dialog.open) {
+      if (dock && matchMedia("(min-width: 900px)").matches) this.dialog.show();
+      else this.dialog.showModal();
+    }
+    this.composeLauncher.setAttribute("aria-expanded", "true");
     this.prompt.focus();
+  }
+
+  composeKeys = (event) => {
+    if (event.key !== "Escape" || event.defaultPrevented || this.dialog.matches(":modal") ||
+        this.dialog.querySelector(".modal-backdrop:not([inert]), .route-picker [aria-expanded=true]")) return;
+    event.preventDefault();
+    this.closeCompose();
+  };
+
+  closeCompose() {
+    const docked = this.dialog.open && !this.dialog.matches(":modal");
+    this.dialog.close();
+    if (docked) this.composeLauncher.focus({ preventScroll: true });
   }
 
   click = async (event) => {
@@ -207,7 +229,8 @@ export class WorkspaceView {
     if (starter != null) {
       const [preset, , prompt] = STARTERS[Number(starter)];
       const hasDraft = Boolean(draft.prompt.trim());
-      const nextPrompt = hasDraft ? `${draft.prompt.trimEnd()}\n\n${prompt}` : prompt;
+      const present = draft.prompt.split("\n\n").includes(prompt);
+      const nextPrompt = present ? draft.prompt : hasDraft ? `${draft.prompt.trimEnd()}\n\n${prompt}` : prompt;
       if (nextPrompt.length > this.prompt.maxLength) {
         this.setError("任务描述超过 16000 字，请删减后再插入模板。");
         return;
@@ -217,6 +240,7 @@ export class WorkspaceView {
       draft.requestId = null;
       this.prompt.value = nextPrompt;
       button.closest("details").open = false;
+      this.root.querySelector("#task-template-feedback").textContent = present ? "该模板已在草稿中。" : "已加入草稿。";
       storeDraft();
       this.setError("");
       this.prompt.focus();
@@ -236,8 +260,8 @@ export class WorkspaceView {
       try { await refreshRooms(); } catch { /* the task list shows the sync error */ }
       finally { button.removeAttribute("aria-busy"); }
     }
-    else if (action === "compose") this.openCompose();
-    else if (action === "close-compose") this.dialog.close();
+    else if (action === "compose") this.openCompose({ dock: true });
+    else if (action === "close-compose") this.closeCompose();
     else if (action === "clear-search") {
       this.query = "";
       this.filter = "all";
@@ -256,6 +280,7 @@ export class WorkspaceView {
   input = (event) => {
     if (event.target === this.prompt) {
       draft.prompt = this.prompt.value;
+      this.root.querySelector("#task-template-feedback").textContent = "";
       draft.requestId = null;
       storeDraft();
       this.setError("");

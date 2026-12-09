@@ -175,7 +175,7 @@ export function mountModelPicker(root, { onChange }) {
       label.textContent = current?.displayName || "选择模型";
       const suffix = current?.id.includes("/") ? current.id.split("/")[0] : "";
       route.textContent = suffix;
-      route.hidden = !suffix;
+      route.hidden = !suffix || suffix.toLowerCase() === "auto";
       trigger.setAttribute("title", current?.id || "选择推理模型");
       if (open) results();
     },

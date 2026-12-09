@@ -62,7 +62,13 @@ test("packaged Electron: folder picker wiring, binding and per-turn chat control
     const send = async (input,level) => {
       const box=page.locator(input);
       await box.fill("测试草稿");
-      await page.getByRole("combobox",{name:"思考强度"}).selectOption(level);
+      const effort = page.locator(".chat-effort .route-trigger");
+      await effort.click();
+      const menu = page.getByRole("listbox",{name:"思考强度"});
+      await menu.waitFor();
+      await menu.locator(`[data-level="${level}"]`).click();
+      assert.equal(await effort.getAttribute("aria-expanded"),"false");
+      assert.equal(await effort.evaluate(el=>el===document.activeElement),true);
       await box.press("Enter");
       await page.waitForFunction(sel => document.querySelector(sel)?.value === "测试草稿",input);
     };
@@ -70,6 +76,39 @@ test("packaged Electron: folder picker wiring, binding and per-turn chat control
     await send("#c-input","high");
     await page.locator("#btn-workspace").click();
     await page.locator("[data-workspace-bot=reviewer]").click();
+    const verifyPanel = async (panel) => {
+      const bounds = await panel.boundingBox();
+      const viewport = await page.evaluate(() => ({width: innerWidth, height: innerHeight}));
+      assert.ok(bounds && bounds.x >= 0 && bounds.y >= 0 &&
+        bounds.x+bounds.width <= viewport.width+1 && bounds.y+bounds.height <= viewport.height+1);
+      assert.equal(await panel.evaluate(el=>el.matches(":popover-open")),true);
+    };
+    await page.setViewportSize({width:1234,height:850});
+    const effort = page.locator(".chat-effort .route-trigger");
+    const model = page.locator("#dm-model .route-trigger");
+    await effort.focus();
+    await page.keyboard.press("ArrowDown");
+    const effortPanel=page.locator(".effort-panel");
+    await verifyPanel(effortPanel);
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    assert.match(await effort.getAttribute("aria-label"),/最高/);
+    await model.click();
+    const modelPanel=page.locator("#dm-model-panel");
+    await verifyPanel(modelPanel);
+    await modelPanel.getByRole("option",{name:/跟随全局模型/}).waitFor();
+    await page.keyboard.press("Escape");
+    assert.equal(await model.evaluate(el=>el===document.activeElement),true);
+    await page.setViewportSize({width:390,height:680});
+    await page.locator("#btn-theme-toggle").click();
+    await model.click();
+    await verifyPanel(modelPanel);
+    await effort.click();
+    await modelPanel.waitFor({state:"hidden"});
+    await verifyPanel(effortPanel);
+    await page.locator("#titlebar").click({position:{x:7,y:18}});
+    await effortPanel.waitFor({state:"hidden"});
+    await page.setViewportSize({width:1234,height:850});
     await send("#dm-input","max");
     const room = await page.evaluate(async () => (await fetch("/api/rooms",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({title:"对话试用",owner_id:"boss",members:["boss","reviewer"]})})).json());

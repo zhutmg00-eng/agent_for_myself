@@ -1,3 +1,4 @@
+import { modelPickerMarkup, mountModelPicker } from "../model_picker.js";
 import { chatEffortMarkup, readChatEffort } from "../chat-effort.js";
 /* Direct Message (1-on-1 Private Chat) + Bot Profile Dossier workbench. */
 
@@ -62,6 +63,7 @@ export class BotView {
 
   destroy() {
     this.destroyed = true;
+    this.modelPicker?.destroy();
     if (this.unsub) { this.unsub(); this.unsub = null; }
   }
 
@@ -74,6 +76,7 @@ export class BotView {
   render(force = false) {
     if (this.destroyed) return;
     if (this.mode === "profile") {
+      this.modelPicker?.destroy();
       this.shellRendered = false;
       this.renderProfile();
       return;
@@ -85,15 +88,6 @@ export class BotView {
     const defaultModel = state.settings?.model || state.health?.model || "";
     const overrideModel = String(bot.model_override || "").trim();
     const effectiveModel = overrideModel || bot.model || defaultModel;
-    const modelOpts = buildModelSelectOptionsHTML(state.models || [], {
-      selected: overrideModel,
-      defaultModel,
-      allowInherit: true,
-      allowCustom: true,
-      compact: true,
-      extraIds: effectiveModel ? [effectiveModel] : [],
-    });
-
     const dmProjId = state.dmProjects?.[this.botId] || "";
     const globalProj = activeProject();
     const effProj = this.effectiveProject();
@@ -139,10 +133,6 @@ export class BotView {
           <span class="dm-ctx-label">${ICONS.folderOpen}<span>项目目录</span></span>
           <select class="dm-ctx-select" id="dm-project-select" aria-label="绑定项目目录">${projOptions}</select>
           <button class="btn xs ghost" type="button" id="dm-project-manage" aria-label="管理项目目录" title="管理项目目录">${ICONS.plus}</button>
-        </div>
-        <div class="dm-ctx-group">
-          <span class="dm-ctx-label">${ICONS.spark}<span>模型</span></span>
-          <select class="dm-ctx-select" id="dm-model-select" aria-label="成员推理模型">${modelOpts}</select>
         </div>
         ${effProj?.root_path ? `<span class="dm-ctx-path" title="${escapeAttr(effProj.root_path)}">${escapeHtml(effProj.root_path)}</span>` : ""}
       </div>` : ""}`;
@@ -209,39 +199,7 @@ export class BotView {
       });
     }
 
-    const modelSel = $("#dm-model-select", this.root);
-    if (modelSel) {
-      const overrideModel = String(bot.model_override || "").trim();
-      const defaultModel = state.settings?.model || state.health?.model || "";
-      const effectiveModel = overrideModel || bot.model || defaultModel;
-      modelSel.addEventListener("change", async () => {
-        let nextVal = modelSel.value;
-        if (nextVal === CUSTOM_MODEL_VALUE) {
-          const entered = await promptCustomModel({
-            title: `为 ${p.name} 指定模型`,
-            current: overrideModel || effectiveModel,
-          });
-          if (!entered) {
-            modelSel.value = overrideModel;
-            return;
-          }
-          nextVal = entered;
-        }
-        modelSel.disabled = true;
-        try {
-          await updateBotModel(this.botId, nextVal);
-          toast(
-            nextVal
-              ? `${p.name} 已切换至 ${formatModelShort(nextVal, state.models)}`
-              : `${p.name} 已恢复跟随全局默认模型`,
-            "success",
-          );
-        } catch (err) {
-          toast(`模型切换失败：${err.message}`, "error");
-          this.render(true);
-        }
-      });
-    }
+
   }
 
   renderChat(force = false) {
@@ -267,6 +225,7 @@ export class BotView {
     });
 
     if (!this.shellRendered || force) {
+      this.modelPicker?.destroy();
       this.root.innerHTML = `
         <div class="dm-shell">
           <div id="dm-header-slot"></div>
@@ -278,11 +237,15 @@ export class BotView {
               <div class="composer-box" id="dm-composer-box">
                 <textarea class="composer-input" id="dm-input" rows="1" aria-label="写给 ${escapeAttr(p.name)} 的消息" placeholder="写下要处理的工作…">${escapeHtml(this.draft)}</textarea>
                 <div class="composer-bar">
-                  ${chatEffortMarkup()}
+                  <div class="composer-bar-left">
+                    ${modelPickerMarkup("dm-model", { personal: true })}
+                    ${chatEffortMarkup()}
+                  </div>
                   <span class="composer-hint"><kbd>Enter</kbd> 发送 <kbd>Shift+Enter</kbd> 换行</span>
-                  <span class="spacer"></span>
-                  <button class="btn xs danger" type="button" id="dm-stop" hidden>${ICONS.stop} 停止</button>
+                  <div class="composer-bar-right">
+                    <button class="btn xs danger" type="button" id="dm-stop" hidden>${ICONS.stop} 停止</button>
                   <button class="send-btn" type="button" id="dm-send" aria-label="发送" title="发送（Enter）">${ICONS.send}</button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -291,6 +254,12 @@ export class BotView {
       this.shellRendered = true;
       this.lastRenderSig = "";
       this.bindComposer();
+      this.modelPicker = mountModelPicker($("#dm-model", this.root), { inherit: true, onChange: async (value) => {
+        try {
+          await updateBotModel(this.botId, value);
+          toast(value ? "已切换成员模型" : "已恢复跟随全局模型", "success");
+        } catch (err) { toast(`模型切换失败：${err.message}`, "error"); }
+      } });
     }
 
     if (this.lastRenderSig !== headerSig) {
@@ -302,6 +271,7 @@ export class BotView {
       }
     }
 
+    this.modelPicker?.update(state.models, bot.model_override || "", state.settings?.model || state.health?.model || bot.model || "");
     const stopBtn = $("#dm-stop", this.root);
     const sendBtn = $("#dm-send", this.root);
     if (stopBtn) stopBtn.hidden = !act.busy;

@@ -1,3 +1,4 @@
+import { positionPicker } from "./picker-anchor.js";
 import { escapeHtml } from "./avatars.js";
 import { groupModels, promptCustomModel } from "./models.js";
 import { $, $$, ICONS, formatTokens } from "./ui.js";
@@ -10,14 +11,14 @@ export function filterModelGroups(groups, query) {
   }) })).filter((group) => group.items.length);
 }
 
-export function modelPickerMarkup(id) {
+export function modelPickerMarkup(id, { personal = false } = {}) {
   return `<div class="route-picker" id="${id}">
     <button type="button" class="route-trigger" aria-description="切换模型" aria-haspopup="dialog" aria-expanded="false" aria-controls="${id}-panel">
       <span class="route-trigger-text"><span class="route-trigger-name">选择模型</span><span class="route-trigger-provider" hidden></span></span>
       <span class="route-icon" aria-hidden="true">${ICONS.chevron}</span>
     </button>
     <section class="route-panel" popover="manual" id="${id}-panel" role="dialog" aria-label="选择推理模型" hidden>
-      <div class="route-panel-heading"><h2>推理模型</h2><span>全局默认</span></div>
+      <div class="route-panel-heading"><h2>推理模型</h2><span>${personal ? "此成员" : "全局默认"}</span></div>
       <label class="route-search"><span class="route-icon" aria-hidden="true">${ICONS.search}</span>
         <input aria-label="搜索模型或网关路由" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="${id}-list" placeholder="搜索模型或网关路由" autocomplete="off" spellcheck="false">
       </label>
@@ -28,7 +29,7 @@ export function modelPickerMarkup(id) {
   </div>`;
 }
 
-export function mountModelPicker(root, { onChange }) {
+export function mountModelPicker(root, { onChange, inherit = false }) {
   const trigger = $(".route-trigger", root);
   const label = $(".route-trigger-name", root);
   const route = $(".route-trigger-provider", root);
@@ -39,21 +40,10 @@ export function mountModelPicker(root, { onChange }) {
   const custom = $(".route-custom", panel);
   const lifetime = new AbortController();
   const opts = { signal: lifetime.signal };
-  let models, selected = "", groups = [], visible = [], active = -1;
+  let models, selected = "", inherited = "", groups = [], visible = [], active = -1;
   let open = false, pending = false, openListeners;
 
-  function position() {
-    const r = trigger.getBoundingClientRect();
-    const width = Math.min(410, window.innerWidth - 24);
-    const roomAbove = r.top - 20;
-    const roomBelow = window.innerHeight - r.bottom - 20;
-    const above = roomBelow < 340 && roomAbove > roomBelow;
-    panel.style.width = `${width}px`;
-    panel.style.maxHeight = `${Math.max(142, Math.min(436, above ? roomAbove : roomBelow))}px`;
-    panel.style.left = `${Math.max(12, Math.min(r.left, window.innerWidth - width - 12))}px`;
-    panel.style.top = above ? "auto" : `${r.bottom + 8}px`;
-    panel.style.bottom = above ? `${window.innerHeight - r.top + 8}px` : "auto";
-  }
+  function position() { positionPicker(trigger, panel, { width: 350, height: 390 }); }
 
   function setActive(index, reveal = false) {
     active = visible.length ? (index + visible.length) % visible.length : -1;
@@ -76,7 +66,7 @@ export function mountModelPicker(root, { onChange }) {
         const i = index++;
         const chosen = model.id === selected;
         return `<div class="route-option" role="option" id="${root.id}-option-${i}" data-route-index="${i}" aria-selected="${chosen}">
-          <div class="route-option-text"><span>${escapeHtml(model.displayName)}</span><small>${escapeHtml(model.id)}</small></div>
+          <div class="route-option-text"><span>${escapeHtml(model.displayName)}</span>${model.hint || (model.id && model.id !== model.displayName) ? `<small>${escapeHtml(model.hint || model.id)}</small>` : ""}</div>
           ${model.contextLength ? `<span class="route-capacity">${formatTokens(model.contextLength)}</span>` : ""}
           <span class="route-icon route-check" aria-hidden="true">${chosen ? ICONS.check : ""}</span>
         </div>`;
@@ -127,7 +117,7 @@ export function mountModelPicker(root, { onChange }) {
 
   async function choose(value) {
     dismiss(true);
-    if (!value || value === selected || pending) return;
+    if (value == null || value === selected || pending) return;
     pending = true;
     trigger.setAttribute("aria-busy", "true");
     try { await onChange(value); }
@@ -157,7 +147,7 @@ export function mountModelPicker(root, { onChange }) {
   custom.addEventListener("click", async () => {
     dismiss(true);
     const value = await promptCustomModel({ current: "" });
-    if (!lifetime.signal.aborted) await choose(value);
+    if (value && !lifetime.signal.aborted) await choose(value);
     if (!lifetime.signal.aborted) trigger.focus({ preventScroll: true });
   }, opts);
   root.addEventListener("focusout", (event) => {
@@ -165,18 +155,24 @@ export function mountModelPicker(root, { onChange }) {
   }, opts);
 
   return {
-    update(catalog, id) {
+    update(catalog, id, defaultId = "") {
       const next = String(id || "");
-      if (models === catalog && next === selected) return;
+      if (models === catalog && next === selected && defaultId === inherited) return;
+      inherited = defaultId;
       models = catalog;
       selected = next;
-      groups = groupModels(models, [selected]);
+      groups = groupModels(models, [selected, inherited]);
+      if (inherit) {
+        const effective = groups.flatMap(group => group.items).find(model => model.id === inherited);
+        groups.unshift({ label: "默认设置", items: [{ id: "", displayName: "跟随全局模型", ownedBy: effective?.displayName, hint: effective?.displayName }] });
+      }
       const current = groups.flatMap((group) => group.items).find((model) => model.id === selected);
-      label.textContent = current?.displayName || "选择模型";
+      label.textContent = current?.hint || current?.displayName || "选择模型";
       const suffix = current?.id.includes("/") ? current.id.split("/")[0] : "";
       route.textContent = suffix;
       route.hidden = !suffix || suffix.toLowerCase() === "auto";
-      trigger.setAttribute("title", current?.id || "选择推理模型");
+      trigger.setAttribute("title", current?.id || (inherit ? "跟随全局模型" : "选择推理模型"));
+      trigger.setAttribute("aria-label", "模型：" + label.textContent);
       if (open) results();
     },
     destroy() { dismiss(); lifetime.abort(); },

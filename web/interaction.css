@@ -132,19 +132,65 @@
   .task-layout .task-detail-panel.is-expanded { width: 100%; }
 }
 
-/* The per-turn setting sits alongside the model instead of in global settings. */
-.chat-effort {
-  display: inline-flex; align-items: center; gap: 5px; min-height: 34px;
-  padding: 0 7px; border: 1px solid var(--line); border-radius: 9px;
-  background: var(--surface); color: var(--text-2); white-space: nowrap;
-  font-size: 12px; flex: none;
+/* Shared model and effort picker surfaces, including the task composer. */
+.route-trigger {
+  gap: 7px; min-height: 35px; padding-inline: 10px; border-radius: 10px;
+  background: var(--surface); border-color: var(--line);
 }
-.chat-effort select {
-  align-self: stretch; min-width: 52px; background: var(--surface); color: var(--text);
-  border: 0; font: inherit; font-weight: 600; cursor: pointer;
+.route-trigger[aria-expanded="true"] { background: var(--surface-3); border-color: var(--line-strong); }
+.route-prefix { color: var(--text-3); }
+.route-trigger-text { gap: 6px; }
+.chat-effort { flex: 0 0 auto; }
+.route-trigger > .route-icon { transition: rotate 150ms ease-out; }
+.route-trigger[aria-expanded="true"] > .route-icon { rotate: 180deg; }
+.route-panel {
+  --picker-offset: -5px;
+  border-color: var(--line); border-radius: 16px;
+  padding: 3px; box-shadow: var(--work-shadow), 0 9px 25px -10px var(--task-scrim);
 }
-.chat-effort select:focus-visible { outline: 2px solid var(--data); outline-offset: 1px; }
-@media (max-width: 660px) {
-  .composer-bar { flex-wrap: wrap; }
-  .chat-effort { min-height: 40px; }
+.route-panel[data-side="above"] { --picker-offset: 5px; }
+.route-panel-heading { padding: 10px 10px 7px; }
+.route-panel-heading > span { font-size: 12px; }
+.route-search { margin: 0 7px 5px; border-color: var(--line); border-radius: 9px; }
+.route-list { padding: 0 4px 5px; scrollbar-gutter: auto; }
+.route-family { padding: 8px 8px 4px; font-size: 12px; }
+.route-option { border-radius: 9px; min-height: 42px; }
+.route-option[aria-selected="true"] { background: var(--data-soft); }
+.route-option[aria-selected="true"].is-highlighted { outline: 1px solid var(--data-border); outline-offset: -1px; }
+.route-custom { border-radius: 0 0 11px 11px; min-height: 39px; padding-inline: 10px; }
+.effort-panel .route-option { min-height: 38px; }
+.effort-panel .route-option[aria-selected="false"] .route-check { visibility: hidden; }
+.effort-panel .route-list:focus { outline: none; }
+.effort-panel .effort-note { margin: 0; padding: 8px 10px; border-top: 1px solid var(--line); font-size: 12px; color: var(--text-3); }
+@media (prefers-reduced-motion: no-preference) {
+  .route-panel:popover-open { animation: picker-in 150ms cubic-bezier(.2,.8,.2,1) both; }
+  .route-trigger:active { scale: .975; }
+}
+@media (prefers-reduced-motion: reduce) { .route-trigger > .route-icon { transition: none; } }
+@keyframes picker-in { from { translate: 0 var(--picker-offset); opacity: .82; } }
+@media (max-width: 860px) {
+  .composer-bar .composer-hint { display: none; }
+  .composer-bar-left { flex-wrap: wrap; }
+}
+@media (pointer: coarse) {
+  .route-trigger, .effort-panel .route-option { min-height: 44px; }
+}
+
+/* Keep the member identity readable and the two controls alongside Send in narrow chat windows. */
+@media (max-width: 640px) {
+  .dm-shell .dm-head {
+    display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center;
+    gap: 7px 10px; padding: 10px 12px;
+  }
+  .dm-shell .dm-head-actions {
+    grid-column: 1 / -1; width: 100%; min-width: 0; margin: 0;
+    justify-content: flex-start; flex-wrap: nowrap; overflow-x: auto;
+    scrollbar-width: thin; padding: 2px 2px 4px;
+  }
+  .dm-shell .dm-head-actions > * { flex: none; }
+  .dm-shell .dm-head-sub { min-width: 0; overflow: hidden; white-space: nowrap; }
+  .dm-shell .dm-head-sub .dm-sub-item { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .dm-shell .composer-bar { flex-wrap: nowrap; gap: 6px; }
+  .dm-shell .composer-bar-left { flex: 1 1 auto; flex-wrap: nowrap; }
+  .dm-shell .composer-bar-right { flex: 0 0 auto; }
 }

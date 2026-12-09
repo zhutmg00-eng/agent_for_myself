@@ -17,3 +17,7 @@ The prior trial split off before the native folder picker was integrated. In the
 Chief, direct chat, and group/task replies now expose “思考强度” next to the composer. The selected value travels with the new turn rather than changing the persistent model setting; it is restored after success, failure, or abort. Unsupported explicit levels report an error instead of being silently ignored. DeepSeek remains the default model.
 
 Validation: run `node --test tests/chat_effort.test.mjs` for scoped effort, real SDK serialization against an intercepted DeepSeek HTTP request, and the three local HTTP paths. After building the Windows portable package, `node --test tests/chat_desktop_smoke.mjs` checks the Electron bridge with supplied cancel/selection results and the rendered controls. It does not exercise selection inside a visible operating-system dialog.
+
+### Cohesive chat pickers
+
+The DM model picker moved from its native header dropdown into the composer alongside the effort picker. Both use the same app-surface menu, placement logic, selected and focused treatments; the member's “follow global model” choice is preserved. At narrow widths the conversation header no longer compresses names into a vertical column. See `scripts/smoke_chat_pickers.mjs` for desktop, compact, dark, and reduced-motion checks with screenshot support.

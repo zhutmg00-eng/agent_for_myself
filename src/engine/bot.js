@@ -34,7 +34,7 @@ import {
   PrefixCacheTracker,
   PrefixReusingCompactor,
 } from "./cache_optimizer.js";
-import { scopeTaskEffort } from "./task_effort.js";
+import { scopeTaskEffort, formatUnsupportedEffortError } from "./task_effort.js";
 import { supportsPromptCacheKey } from "./provider_config.js";
 import {
   FileReadTracker,
@@ -758,7 +758,7 @@ export class BotRunner {
         throw err;
       }
       if (strictThinkingLevel && effort && effort.details.status !== "configured") {
-        throw new Error("当前模型不支持所选思考强度。请选择其他档位或默认。");
+        throw new Error(formatUnsupportedEffortError(effort, session));
       }
       await this._publish("turn_started", { member: this.botId, room_id: this.roomId, turn: this.turnCount });
       emit({ type: "start", member: this.botId });

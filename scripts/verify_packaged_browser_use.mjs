@@ -24,6 +24,7 @@ const fixtureHtml = `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>Packaged Browser Use Fixture</title></head>
 <body>
   <h1>AgentFusion 浏览器回归页</h1>
+  <a href="/details" target="_blank">打开明细</a>
   <ul id="items"><li>项目 Alpha</li><li>项目 Beta</li></ul>
   <form id="f">
     <label for="note">验收备注</label>
@@ -86,9 +87,24 @@ try {
   const inputRef = snapText.match(/textbox[^\n]*\[ref=(e\d+)\]/i)?.[1];
   const btnRef = snapText.match(/button\s+"提交验收"[^\n]*\[ref=(e\d+)\]/i)?.[1];
   assert.ok(inputRef && btnRef, `found textbox (${inputRef}) and submit button (${btnRef}) refs in snapshot`);
+  const scoped = await toolByName.browser_snapshot.execute("scope", { ref: btnRef, depth: 2, boxes: true });
+  assert.match(scoped.content[0].text, /提交验收.*\[box=/);
+  assert.doesNotMatch(scoped.content[0].text, /项目 Alpha/);
+  const refreshed = await toolByName.browser_snapshot.execute("full-page", {});
+  const linkRef = refreshed.content[0].text.match(/link "打开明细".*?\[ref=(e\d+)\]/)?.[1];
+  assert.ok(linkRef);
+  await toolByName.browser_click.execute("open-details", { ref: linkRef });
+  const tabs = await toolByName.browser_tab_list.execute("tabs", {});
+  assert.match(tabs.content[0].text, /\/details/);
+  await toolByName.browser_tab_select.execute("details", { index: 1 });
+  const details = await toolByName.browser_eval.execute("url", { expression: "() => location.pathname" });
+  assert.match(details.content[0].text, /\/details/);
+  await toolByName.browser_tab_select.execute("back", { index: 0 });
 
-  await toolByName.browser_type.execute("ok-3", { ref: inputRef, text: "AgentFusion 验收通过" });
-  await toolByName.browser_click.execute("ok-4", { ref: btnRef });
+  const formPage = await toolByName.browser_snapshot.execute("form", {});
+  const formText = formPage.content[0].text;
+  await toolByName.browser_type.execute("ok-3", { ref: formText.match(/textbox[^\n]*\[ref=(e\d+)\]/)[1], text: "AgentFusion 验收通过" });
+  await toolByName.browser_click.execute("ok-4", { ref: formText.match(/button "提交验收"[^\n]*\[ref=(e\d+)\]/)[1] });
 
   const evalRes = await toolByName.browser_eval.execute("ok-5", {
     expression: "() => document.getElementById('status').textContent",

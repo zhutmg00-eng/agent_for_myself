@@ -56,11 +56,11 @@ export function expandBraces(pattern) {
 }
 
 /** Convert a single brace-free glob expression into a RegExp matching POSIX relative paths. */
-function singleGlobToRegExp(glob, caseInsensitive = process.platform === "win32") {
+function singleGlobToRegExp(glob, caseInsensitive = process.platform === "win32", anchored = false) {
   let clean = String(glob || "").trim().replace(/\\/g, "/").replace(/^\.\//, "");
   if (!clean) clean = "**/*";
   const hasSlash = clean.includes("/");
-  let rx = hasSlash ? "^" : "(?:^|/)";
+  let rx = anchored || hasSlash ? "^" : "(?:^|/)";
   for (let i = 0; i < clean.length; i += 1) {
     const ch = clean[i];
     if (ch === "*") {
@@ -111,7 +111,7 @@ export function compileGlobMatcher(pattern, caseInsensitive = process.platform =
 }
 
 /** Parse simple `.gitignore` rules for a directory so recursive search respects ignore files. */
-async function readGitignoreRules(dir) {
+async function readGitignoreRules(dir, base = "") {
   try {
     const raw = await fsp.readFile(path.join(dir, ".gitignore"), "utf8");
     const rules = [];
@@ -125,11 +125,8 @@ async function readGitignoreRules(dir) {
       if (dirOnly) body = body.replace(/\/+$/, "");
       const anchored = body.startsWith("/");
       if (anchored) body = body.replace(/^\/+/, "");
-      const hasInnerSlash = body.includes("/");
-      const pat = anchored || hasInnerSlash ? body : `**/${body}`;
-      const match = compileGlobMatcher(pat, process.platform === "win32");
-      const matchInside = compileGlobMatcher(`${pat}/**`, process.platform === "win32");
-      rules.push({ negated, dirOnly, match, matchInside });
+      const match = singleGlobToRegExp(body, process.platform === "win32", anchored);
+      rules.push({ base, negated, dirOnly, match });
     }
     return rules;
   } catch {
@@ -140,11 +137,7 @@ async function readGitignoreRules(dir) {
 function isIgnoredByRules(relPosix, isDir, rules) {
   let ignored = false;
   for (const r of rules) {
-    if (r.dirOnly && !isDir) {
-      if (r.matchInside(relPosix)) ignored = !r.negated;
-      continue;
-    }
-    if (r.match(relPosix) || r.matchInside(relPosix)) {
+    if ((!r.dirOnly || isDir) && r.match.test(relPosix.slice(r.base.length))) {
       ignored = !r.negated;
     }
   }
@@ -202,7 +195,7 @@ async function* walkEntries(rootDir, { signal, includeDirs = false } = {}) {
       return;
     }
     entries.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
-    const localRules = relPrefix ? [...inheritedRules, ...(await readGitignoreRules(currentDir))] : inheritedRules;
+    const localRules = relPrefix ? [...inheritedRules, ...(await readGitignoreRules(currentDir, `${relPrefix}/`))] : inheritedRules;
 
     for (const entry of entries) {
       if (signal?.aborted) throw new Error("Operation aborted");
@@ -455,17 +448,15 @@ export function isRegexSyntaxError(err) {
 
 /** Helper to safely list directory entries when `read` is accidentally called on a directory. */
 export async function listDirectorySummary(absDir, maxEntries = 100) {
-  const entries = await fsp.readdir(absDir);
-  entries.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+  const entries = await fsp.readdir(absDir, { withFileTypes: true });
+  entries.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
   const shown = [];
-  for (const name of entries.slice(0, maxEntries)) {
-    let suffix = "";
-    try {
-      if ((await fsp.stat(path.join(absDir, name))).isDirectory()) suffix = "/";
-    } catch {
-      /* ignore */
+  for (const entry of entries.slice(0, maxEntries)) {
+    let isDir = entry.isDirectory();
+    if (entry.isSymbolicLink()) {
+      try { isDir = (await fsp.stat(path.join(absDir, entry.name))).isDirectory(); } catch { /* dangling link */ }
     }
-    shown.push(name + suffix);
+    shown.push(entry.name + (isDir ? "/" : ""));
   }
   const more = entries.length > maxEntries ? `\n... (${entries.length - maxEntries} more entries; use ls with a larger limit)` : "";
   return shown.length ? `${shown.join("\n")}${more}` : "(empty directory)";

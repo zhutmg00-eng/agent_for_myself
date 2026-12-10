@@ -2467,6 +2467,11 @@ async function roomSay(app, roomId, content, thinkingLevel) {
 }
 
 const WORKBENCH_PRESETS = new Map([
+  ["operate", {
+    members: ["boss"],
+    topic: "直接使用已授权的浏览器与桌面工具完成任务，核对交付结果。",
+    disabled: ["exec", "file_write", "delegate"],
+  }],
   ["collaborate", {
     members: ["boss", "coder", "librarian", "reviewer"],
     topic: "先分派工作，再汇报实际完成项、尚待处理项和生成的 file_id。需要交付文档时使用群文件。",

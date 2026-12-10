@@ -27,6 +27,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { createLogger } from "../log.js";
+import { DIRS } from "../config.js";
 import { sortKeysDeep, stableStringify } from "./cache_optimizer.js";
 import {
   localFind,
@@ -1530,13 +1531,18 @@ const KNOWN_READ_ONLY_TOOLS = new Set([
   "skill_list",
   "skill_invoke",
   "browser_snapshot",
+  "browser_table_rows",
+  "browser_tab_list",
   "browser_screenshot",
   "computer_list_windows",
+  "computer_uia_list",
+  "computer_uia_inspect",
   "computer_screenshot",
   "computer_wait",
 ]);
 
 const KNOWN_MUTATING_TOOLS = new Set([
+  "browser_tab_select",
   "write",
   "edit",
   "bash",
@@ -2086,10 +2092,21 @@ export function enhanceSessionToolAccuracy(session, opts = {}) {
       };
     }
 
-    // Upgrade built-in `grep` with pure-Node offline fallback when `rg` is unavailable or regex syntax is invalid
+    // Search our generated tool logs directly; the SDK may spend a whole turn trying to download rg.
     if (toolName === "grep" && typeof tool.execute === "function") {
       const origExecute = tool.execute.bind(tool);
       tool.execute = async (toolCallId, input, signal, onUpdate, ctx) => {
+        const searchCwd = ctx?.cwd || cwd;
+        const spillDir = path.join(DIRS.temp, "tool_outputs");
+        const target = typeof input?.path === "string" ? path.resolve(searchCwd, input.path) : null;
+        const spill = target && path.relative(spillDir, target);
+        if (spill && /^[a-z0-9_.-]+\.log$/i.test(spill)) {
+          const stat = await fs.promises.lstat(target).catch(() => null);
+          if (stat?.isFile() && stat.size <= 2 * 1024 * 1024) {
+            report({ type: "local_fallback", tool: "grep", reason: "tool_output_spill" });
+            return localGrep({ ...input, path: target, cwd: searchCwd, signal });
+          }
+        }
         try {
           return await origExecute(toolCallId, input, signal, onUpdate, ctx);
         } catch (err) {

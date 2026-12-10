@@ -1,5 +1,5 @@
 import {
-  activeMembers, activeProject, createWorkbenchTask, openBot, openRoom, pendingApprovalCount,
+  activeMembers, activeProject, createWorkbenchTask, emit, openBot, openRoom, pendingApprovalCount,
   refreshRooms, roomTitle, sortedRooms, state, updateSettings,
 } from "../store.js";
 import { escapeHtml, avatar, profileFor } from "../avatars.js";
@@ -9,6 +9,7 @@ import { modelPickerMarkup, mountModelPicker } from "../model_picker.js";
 
 const DRAFT_KEY = "agentfusion:task-draft";
 const MODES = {
+  operate: { label: "浏览器与桌面", hint: "由一位智能体直接操作应用", lead: "boss" },
   collaborate: { label: "协作执行", hint: "拆分步骤并完成任务", lead: "coder" },
   document: { label: "文档交付", hint: "撰写、整理并保存文档", lead: "writer" },
   review: { label: "资料审阅", hint: "核对材料并列出问题", lead: "coder" },
@@ -29,14 +30,30 @@ const TASK_GROUPS = [
   { label: "正在推进", states: ["running", "queued"] },
   { label: "历史任务", states: ["accepted", "stopped", "interrupted"] },
 ];
-const draft = { prompt: "", preset: "collaborate", inputs: [], requestId: null };
-try {
-  draft.prompt = sessionStorage.getItem(DRAFT_KEY) || "";
-} catch { /* storage may be unavailable */ }
+const projectDrafts = new Map();
+
+function draftFor(projectId) {
+  if (projectDrafts.has(projectId)) return projectDrafts.get(projectId);
+  const key = `${DRAFT_KEY}:${projectId ?? ""}`;
+  const draft = { key, prompt: "", preset: "collaborate", inputs: [], requestId: null, submitting: false };
+  try {
+    draft.prompt = sessionStorage.getItem(key) || "";
+    if (projectId && !draft.prompt) {
+      const legacy = sessionStorage.getItem(DRAFT_KEY);
+      if (legacy) {
+        draft.prompt = legacy;
+        sessionStorage.setItem(key, legacy);
+        sessionStorage.removeItem(DRAFT_KEY);
+      }
+    }
+  } catch { /* storage may be unavailable */ }
+  projectDrafts.set(projectId, draft);
+  return draft;
+}
 
 export function workspaceTasks(projectId = activeProject()?.id) {
-  return sortedRooms().filter((room) => room.settings?.workbench &&
-    (room.project_id === projectId || (!room.project_id && (!projectId || projectId === "default-workspace"))));
+  return sortedRooms(state.rooms.filter((room) => room.settings?.workbench &&
+    (room.project_id === projectId || (!room.project_id && (!projectId || projectId === "default-workspace")))));
 }
 
 export function taskStatus(room) {
@@ -57,12 +74,14 @@ export function taskModeLabel(room) {
   return MODES[room?.settings?.workbench?.preset]?.label || "协作任务";
 }
 
-function storeDraft() {
-  try { sessionStorage.setItem(DRAFT_KEY, draft.prompt); } catch { /* use in-memory draft */ }
+function storeDraft(draft) {
+  try { sessionStorage.setItem(draft.key, draft.prompt); } catch { /* use in-memory draft */ }
 }
 
 export class WorkspaceView {
   constructor(root, actions) {
+    this.projectId = activeProject()?.id ?? null;
+    this.draft = draftFor(this.projectId);
     this.root = root;
     this.actions = actions;
     this.filter = "all";
@@ -166,7 +185,7 @@ export class WorkspaceView {
     this.dialog.addEventListener("close", () => this.composeLauncher.setAttribute("aria-expanded", "false"));
     this.dialog.addEventListener("keydown", this.composeKeys);
     this.prompt = this.root.querySelector("#task-prompt");
-    this.prompt.value = draft.prompt;
+    this.prompt.value = this.draft.prompt;
     this.modelPicker = mountModelPicker(this.root.querySelector("#task-model"), {
       onChange: async (value) => {
         try {
@@ -220,6 +239,7 @@ export class WorkspaceView {
   }
 
   click = async (event) => {
+    const draft = this.draft;
     const button = event.target.closest("button");
     if (!button) return;
     if (button.closest(".route-picker")) return;
@@ -241,7 +261,7 @@ export class WorkspaceView {
       this.prompt.value = nextPrompt;
       button.closest("details").open = false;
       this.root.querySelector("#task-template-feedback").textContent = present ? "该模板已在草稿中。" : "已加入草稿。";
-      storeDraft();
+      storeDraft(draft);
       this.setError("");
       this.prompt.focus();
       this.prompt.setSelectionRange(nextPrompt.length, nextPrompt.length);
@@ -278,12 +298,15 @@ export class WorkspaceView {
   };
 
   input = (event) => {
+    const draft = this.draft;
     if (event.target === this.prompt) {
       draft.prompt = this.prompt.value;
       this.root.querySelector("#task-template-feedback").textContent = "";
       draft.requestId = null;
-      storeDraft();
+      storeDraft(draft);
       this.setError("");
+      this.root.querySelector("#task-submit").disabled = !draft.prompt.trim() || draft.submitting || this.loadingInputs;
+      return;
     } else if (event.target.id === "task-query") {
       this.query = event.target.value.trim().toLowerCase();
       this.limit = 8;
@@ -299,6 +322,7 @@ export class WorkspaceView {
   };
 
   change = async (event) => {
+    const draft = this.draft;
     if (event.target.name === "task-mode") {
       draft.preset = event.target.value;
       draft.requestId = null;
@@ -337,32 +361,34 @@ export class WorkspaceView {
   submit = async (event) => {
     if (event.target.id !== "task-form") return;
     event.preventDefault();
+    const draft = this.draft;
     const prompt = draft.prompt.trim();
-    if (!prompt || this.loadingInputs || this.submitting) return;
-    this.submitting = true;
+    if (!prompt || this.loadingInputs || draft.submitting) return;
+    draft.submitting = true;
     this.setError("");
     this.update();
-    const projectId = activeProject()?.id ?? null;
-    if (this.draftProject !== projectId) draft.requestId = null;
-    this.draftProject = projectId;
-    draft.requestId ||= crypto.randomUUID().replaceAll("-", "");
     try {
+      draft.requestId ||= crypto.randomUUID().replaceAll("-", "");
       const id = await createWorkbenchTask({
         prompt, preset: draft.preset, inputs: draft.inputs,
-        project_id: projectId, request_id: draft.requestId,
+        project_id: this.projectId, request_id: draft.requestId,
       });
       Object.assign(draft, { prompt: "", inputs: [], requestId: null });
-      storeDraft();
-      if (!this.destroyed) await openRoom(id);
+      storeDraft(draft);
+      if (!this.destroyed) await openRoom(id).catch((err) => toast(`任务已创建，打开失败：${err.message}`, "error"));
+      else toast("任务已创建，可在原项目的任务队列中查看。", "success");
     } catch (err) {
-      if (!this.destroyed) this.setError(err.message || "任务提交失败，请重试。");
+      const message = err.message || "任务提交失败，请重试。";
+      if (this.destroyed || !this.dialog.open) toast(message, "error");
+      else this.setError(message);
     } finally {
-      this.submitting = false;
-      if (!this.destroyed) this.update();
+      draft.submitting = false;
+      emit();
     }
   };
 
   update() {
+    const draft = this.draft;
     const project = activeProject();
     const projectName = project?.name || "默认工作区";
     this.root.querySelector("#task-project").textContent = projectName;
@@ -377,19 +403,20 @@ export class WorkspaceView {
     this.modelPicker?.update(state.models, model);
     this.root.querySelector("#task-connect").hidden = !(state.health && !state.health.gateway_ok);
     const submit = this.root.querySelector("#task-submit");
-    submit.disabled = !draft.prompt.trim() || this.submitting || this.loadingInputs;
-    submit.textContent = this.submitting ? "正在提交…" : "开始执行";
-    this.prompt.readOnly = this.submitting;
-    this.root.querySelector("[data-action=attach]").disabled = this.loadingInputs || this.submitting;
+    submit.disabled = !draft.prompt.trim() || draft.submitting || this.loadingInputs;
+    submit.textContent = draft.submitting ? "正在提交…" : "开始执行";
+    this.prompt.readOnly = draft.submitting;
+    if (this.prompt.value !== draft.prompt) this.prompt.value = draft.prompt;
+    this.root.querySelector("[data-action=attach]").disabled = this.loadingInputs || draft.submitting;
     this.root.querySelector("#task-attach-label").textContent = this.loadingInputs ? "正在读取…" : "添加资料";
     this.root.querySelectorAll("[name=task-mode]").forEach((radio) => {
-      radio.disabled = this.submitting;
+      radio.disabled = draft.submitting;
       radio.checked = radio.value === draft.preset;
     });
-    this.root.querySelectorAll("[data-starter]").forEach((button) => { button.disabled = this.submitting; });
+    this.root.querySelectorAll("[data-starter]").forEach((button) => { button.disabled = draft.submitting; });
     const inputList = this.root.querySelector("#task-inputs");
     inputList.hidden = !draft.inputs.length;
-    const inputMarkup = draft.inputs.map((file, index) => `<li>${ICONS.file}<span>${escapeHtml(file.name)}</span><button type="button" data-remove-input="${index}" aria-label="移除 ${escapeAttr(file.name)}" ${this.submitting ? "disabled" : ""}>${ICONS.close}</button></li>`).join("");
+    const inputMarkup = draft.inputs.map((file, index) => `<li>${ICONS.file}<span>${escapeHtml(file.name)}</span><button type="button" data-remove-input="${index}" aria-label="移除 ${escapeAttr(file.name)}" ${draft.submitting ? "disabled" : ""}>${ICONS.close}</button></li>`).join("");
     if (inputMarkup !== this.inputMarkup) {
       inputList.innerHTML = inputMarkup;
       this.inputMarkup = inputMarkup;
@@ -397,7 +424,7 @@ export class WorkspaceView {
     const lead = MODES[draft.preset].lead;
     const isResearch = draft.preset === "research";
     this.root.querySelector("#task-research-note").hidden = !isResearch;
-    const team = isResearch ? ["boss", "explore", "planner", "reviewer", "librarian"]
+    const team = draft.preset === "operate" ? ["boss"] : isResearch ? ["boss", "explore", "planner", "reviewer", "librarian"]
       : [...new Set(["boss", lead, "librarian", "reviewer"])];
     const teamMarkup = `<span class="task-field-label">执行团队</span><ul>${team.map((id) =>
       `<li>${avatar(id, 16)}${escapeHtml(profileFor(id, state.botsById[id]).name)}</li>`).join("")}</ul>`;

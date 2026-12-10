@@ -131,7 +131,9 @@ export class RoomManager {
         : null;
 
     if (effectiveOwner && !members.includes(effectiveOwner)) members.push(effectiveOwner);
-    if (members.length < 2) {
+    const singleOperator = input.workbench_id && input.settings?.workbench?.preset === "operate" &&
+      members.length === 1 && members[0] === effectiveOwner;
+    if (members.length < 2 && !singleOperator) {
       throw new Error(`A room needs at least 2 members, got ${members.length}.`);
     }
 

@@ -410,7 +410,7 @@ function focusNewTask() {
 function renderView() {
   const { type, id } = state.view;
   const isTask = type === "group" && Boolean(state.roomById[id]?.settings?.workbench);
-  const key = `${isTask ? "task" : type}:${id || ""}`;
+  const key = type === "workspace" ? `workspace:${activeProject()?.id || ""}` : `${isTask ? "task" : type}:${id || ""}`;
   if (key !== currentKey) {
     if (currentView && currentView.destroy) currentView.destroy();
     currentView = null;
@@ -623,7 +623,7 @@ function openSearch() {
     <div class="modal modal-search" role="dialog" aria-modal="true">
       <div class="search-modal-head">
         <span class="search-modal-icon" aria-hidden="true">${ICONS.search}</span>
-        <input id="search-input" class="search-modal-input" placeholder="搜索群聊、成员或快速跳转…" autofocus>
+        <input id="search-input" aria-label="搜索群聊和成员" class="search-modal-input" placeholder="搜索群聊、成员或快速跳转…" autofocus>
         <kbd class="shortcut-hint">ESC</kbd>
         <button class="modal-close" data-close aria-label="关闭">${ICONS.close}</button>
       </div>
@@ -633,6 +633,7 @@ function openSearch() {
       const input = $("#search-input", root);
       const results = $("#search-results", root);
       let activeIdx = 0;
+      let renderedQuery;
 
       const highlight = () => {
         const rows = $$(".search-item", results);
@@ -643,6 +644,8 @@ function openSearch() {
 
       const draw = () => {
         const q = input.value.trim().toLowerCase();
+        if (q === renderedQuery) return;
+        renderedQuery = q;
         const rooms = state.rooms.filter((r) => !q || roomTitle(r).toLowerCase().includes(q));
         const bots = state.bots.filter((b) => b.id !== "ChiefRouter" && (!q || profileFor(b.id, b).name.toLowerCase().includes(q) || b.id.toLowerCase().includes(q) || profileFor(b.id, b).role.toLowerCase().includes(q)));
         activeIdx = 0;
@@ -657,18 +660,26 @@ function openSearch() {
             </button>`;
           }).join("") : ""}
           ${!rooms.length && !bots.length ? `<div class="empty-mini">没有找到匹配项</div>` : ""}`;
-        $$("[data-go-room]", results).forEach((el) => el.addEventListener("click", () => { closeModal(); openRoom(el.dataset.goRoom); }));
-        $$("[data-go-bot]", results).forEach((el) => el.addEventListener("click", () => { closeModal(); openBot(el.dataset.goBot); }));
         highlight();
       };
 
+      results.addEventListener("click", (event) => {
+        const row = event.target.closest(".search-item");
+        if (!row) return;
+        closeModal();
+        if (row.dataset.goRoom) openRoom(row.dataset.goRoom).catch((err) => toast(err.message, "error"));
+        else openBot(row.dataset.goBot);
+      });
       input.addEventListener("input", debounce(draw, 80));
       input.addEventListener("keydown", (ev) => {
+        if (ev.isComposing || ev.keyCode === 229 || !["ArrowDown", "ArrowUp", "Enter"].includes(ev.key)) return;
+        draw();
         const rows = $$(".search-item", results);
         if (!rows.length) return;
         if (ev.key === "ArrowDown") { ev.preventDefault(); activeIdx += 1; highlight(); }
         else if (ev.key === "ArrowUp") { ev.preventDefault(); activeIdx -= 1; highlight(); }
-        else if (ev.key === "Enter") { ev.preventDefault(); rows[activeIdx]?.click(); }
+        else if (ev.key === "Enter") { ev.preventDefault(); rows[activeIdx]?.click(); return; }
+        rows[activeIdx]?.scrollIntoView({ block: "nearest" });
       });
       $$("[data-close]", root).forEach((b) => b.addEventListener("click", closeModal));
       draw();

@@ -555,7 +555,7 @@ export class BotView {
             <div class="set-row">
               <div class="set-copy">
                 <div class="set-name">Computer Use · 桌面操控 <span class="tag is-xs ${bot.can_use_computer ? "amber" : ""}">${bot.can_use_computer ? "已授权" : "未授权"}</span></div>
-                <div class="set-desc">允许截屏并操控本机窗口、鼠标点击拖拽与键盘输入（高危权限，建议仅在需要时手动开启）</div>
+                <div class="set-desc">启用后可观察桌面、后台填写支持的窗口或表格。鼠标、键盘和前台切换仍需逐次批准。</div>
               </div>
               <button class="cap-grant-btn is-computer${bot.can_use_computer ? " is-granted" : ""}" id="bot-toggle-computer" type="button" aria-pressed="${bot.can_use_computer ? "true" : "false"}">
                 ${ICONS.monitor}<span>${bot.can_use_computer ? "已授予 · 点击收回" : "手动授予权限"}</span>

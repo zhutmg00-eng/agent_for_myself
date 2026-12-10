@@ -178,6 +178,16 @@
   .composer-bar-left { flex-wrap: wrap; }
 }
 .dm-mode-seg { height: auto; }
+.tool-card-head:focus-visible { outline: 2px solid var(--data); outline-offset: -2px; }
+.tool-card-body[hidden] { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .tool-card[data-user-toggled="1"] > .tool-card-body:not([hidden]) {
+    animation: tool-details-in 140ms ease-out;
+  }
+  .send-btn:enabled { transition: scale 110ms ease-out, background-color 140ms ease-out; }
+  .send-btn:enabled:active { scale: .95; }
+}
+@keyframes tool-details-in { from { opacity: .6; translate: 0 -3px; } }
 @media (pointer: coarse) {
   .route-trigger, .effort-panel .route-option { min-height: 44px; }
   .tb-btn, .modal-close { min-width: 40px; min-height: 40px; }

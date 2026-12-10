@@ -138,8 +138,8 @@ export function evalForwardProgress(result, ctx = {}) {
     "write", "write_file", "edit", "edit_file", "bash", "powershell",
     "room_file_save", "room_file_move", "room_assign_task", "room_create_subgroup",
     "room_grant_permission", "room_revoke_permission", "room_set_context_policy",
-    "browser_open", "browser_click", "browser_type", "browser_press", "browser_scroll", "browser_eval",
-    "computer_focus_window", "computer_click", "computer_drag", "computer_type", "computer_hotkey", "computer_scroll"
+    "browser_open", "browser_click", "browser_type", "browser_press", "browser_scroll", "browser_eval", "browser_tab_select",
+    "computer_focus_window", "computer_click", "computer_drag", "computer_type", "computer_fill_table", "computer_uia_set_value", "computer_hotkey", "computer_scroll"
   ];
   const hasMutating = successfulTools.some((t) => mutatingTools.includes(t.name)) ||
     toolsUsed.some((name) => mutatingTools.includes(name) && !result?.error);
@@ -151,8 +151,8 @@ export function evalForwardProgress(result, ctx = {}) {
   const observationalTools = [
     "read", "read_file", "grep", "grep_search", "find", "find_by_name", "ls", "list_dir",
     "room_file_read", "room_file_list", "room_evidence_status", "skill_invoke", "memory",
-    "browser_snapshot", "browser_screenshot", "browser_close",
-    "computer_list_windows", "computer_screenshot", "computer_wait"
+    "browser_snapshot", "browser_screenshot", "browser_tab_list", "browser_table_rows", "browser_close",
+    "computer_list_windows", "computer_screenshot", "computer_wait", "computer_uia_list", "computer_uia_inspect"
   ];
   const hasObservational = successfulTools.some((t) => observationalTools.includes(t.name)) ||
     toolsUsed.some((name) => observationalTools.includes(name) && !result?.error);
@@ -967,7 +967,9 @@ export class Room {
     }
 
     sections.push(`=== 本轮消息 ===\n${roundMessage}`);
-    if (this.isOwner(botId)) {
+    if (this.settings.workbench?.preset === "operate") {
+      sections.push("请亲自通过已授权的 Browser Use 和 Computer Use 完成用户任务，保留窗口标识的 hwnd: 前缀。以工具执行结果为依据汇报实际交付和待核验项。");
+    } else if (this.isOwner(botId)) {
       sections.push(
         [
           "你是本群的群主（老板）。你的职责是拆解目标、用 room_assign_task 给成员分派具体任务、必要时用 room_grant_permission 调整权限/room_set_context_policy 调整上下文共享、需要时用 room_create_subgroup 拉小群。",
@@ -1300,7 +1302,15 @@ export class Room {
               ...(effectiveThinkingLevel !== undefined ? { thinkingLevel: effectiveThinkingLevel } : {}),
               ...(strictThinkingLevel ? { strictThinkingLevel: true } : {}),
               signal: controller.signal,
-              onToolEvent: () => {},
+              onToolEvent: (event) => {
+                // Browser and desktop workflows span multiple model requests and
+                // human approvals. Give each successful action an execution window
+                // while keeping the same absolute deadline as approval waits.
+                if (controller.signal.aborted || event?.type !== "tool_result" || event.error ||
+                    !/^(browser|computer)_/.test(event.tool)) return;
+                clearTimeout(timer);
+                timer = setTimeout(onDeadline, Math.max(0, Math.min(timeoutMs, approvalDeadline - Date.now())));
+              },
             }),
             hardCutoffPromise,
           ]);

@@ -113,6 +113,13 @@ try {
 
   // Step A: Create new workspace with Chinese + spaces
   const workspaceName = "项目 验收 2026";
+  await page.keyboard.press("Control+n");
+  await page.locator("#task-prompt").fill("原项目草稿");
+  await page.locator("#task-picker").setInputFiles({
+    name: "原项目资料.txt", mimeType: "text/plain", buffer: Buffer.from("原项目"),
+  });
+  await page.getByText("原项目资料.txt", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
   await page.locator(".task-location").click();
   const projModal = page.locator("#project-modal");
   await projModal.waitFor();
@@ -121,6 +128,22 @@ try {
   await projModal.locator("#proj-submit").click();
   await projModal.waitFor({ state: "hidden" });
   await page.locator(".task-location").filter({ hasText: workspaceName }).waitFor();
+
+  await page.keyboard.press("Control+n");
+  assert.equal(await page.locator("#task-prompt").inputValue(), "");
+  assert.equal(await page.locator("#task-inputs li").count(), 0);
+  await page.keyboard.press("Escape");
+
+  await page.locator(".task-location").click();
+  await projModal.locator("[data-proj-use]").click();
+  await projModal.waitFor({ state: "hidden" });
+  await page.keyboard.press("Control+n");
+  assert.equal(await page.locator("#task-prompt").inputValue(), "原项目草稿");
+  await page.getByText("原项目资料.txt", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator(".task-location").click();
+  await projModal.locator("[data-proj-use]").click();
+  await projModal.waitFor({ state: "hidden" });
 
   const createdDir = path.join(TEST_DATA_ROOT, "workspaces", workspaceName);
   assert.ok(fs.statSync(createdDir).isDirectory(), "created Chinese+spaces workspace folder on disk");
@@ -200,6 +223,20 @@ try {
   await page.locator(".task-history-empty").filter({ hasText: "没有符合条件的任务" }).waitFor();
   await page.locator('[data-action="clear-search"]').click();
   await page.locator("[data-task]").filter({ hasText: "端到端流程验证" }).waitFor();
+
+  // Confirming Chinese composition must leave search open. An immediate Enter
+  // after editing must use the current query, even before the debounce fires.
+  await page.locator("#btn-search").click();
+  const globalSearch = page.locator("#search-input");
+  await globalSearch.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+  assert.ok(await globalSearch.isVisible());
+  await globalSearch.evaluate((input) => {
+    input.value = "完全不存在_xyz";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  await page.locator("#search-results .empty-mini").waitFor();
+  await page.keyboard.press("Escape");
 
   // Step H: Settings -> Offline Memory single-retry & About -> Diagnostics
   await page.keyboard.press("Control+,");

@@ -1,3 +1,4 @@
+import { isDesktopForegroundTool, makeForegroundGrants, withDesktopForeground } from "../automation/desktop-consent.js";
 /**
  * BotRunner — one long-lived pi `AgentSession` per (room, bot).
  *
@@ -441,7 +442,9 @@ export class BotRunner {
         pluginMgr = null;
       }
     }
+    const foregroundGrants = makeForegroundGrants();
     const hooksExtension = createHooksExtension(this.hooks, {
+      onForegroundApproved: foregroundGrants.grant,
       approval: this.approval,
       approvalContext: { roomId: this.roomId, botId: this.botId },
       approvalTimeoutMs: this.approvalTimeoutMs,
@@ -495,7 +498,16 @@ export class BotRunner {
     };
 
     this._rawProviderUsage = null;
-    const resolvedCustomTools = this.resolveExtraCustomTools();
+    const resolvedCustomTools = this.resolveExtraCustomTools().map(tool => {
+      if (!isDesktopForegroundTool(tool.name) || typeof tool.execute !== "function") return tool;
+      return { ...tool, execute: (id, input, signal, ...rest) => {
+        if (!foregroundGrants.consume(id, tool.name, input, signal)) {
+          throw new Error("本次桌面接管未获授权，或授权已过期");
+        }
+        return withDesktopForeground({ id, tool: tool.name, input, signal },
+          () => tool.execute(id, input, signal, ...rest));
+      } };
+    });
     const extensions = [
       (api) => {
         api.on("before_provider_request", () => { this._rawProviderUsage = null; });

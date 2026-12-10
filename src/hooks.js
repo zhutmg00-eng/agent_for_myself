@@ -1,3 +1,4 @@
+import { isDesktopForegroundTool } from "./automation/desktop-consent.js";
 /**
  * Hooks: a small policy layer in front of pi tool calls.
  *
@@ -415,14 +416,15 @@ export function createHooksExtension(hooks = null, opts = {}) {
       }
 
       // 2) 审批层：地板 → 缓存 → 模式
-      if (!approval) return undefined;
+      const foreground = isDesktopForegroundTool(toolName);
+      if (!approval) return foreground ? block(toolName, "桌面接管审批不可用", "approval.desktop_unavailable") : undefined;
       let verdict;
       try {
         verdict = approval.evaluate({ tool: toolName, input, ctx: approvalContext });
       } catch (err) {
         return block(toolName, `审批判定失败，已按 fail-closed 拦截：${err?.message || err}`, "approval.error");
       }
-      if (!verdict || verdict.decision === "allow") return undefined;
+      if (!verdict || verdict.decision === "allow") return foreground ? block(toolName, "桌面接管需要这一次的人工批准", "approval.desktop_once") : undefined;
       if (verdict.decision === "deny") {
         return block(toolName, verdict.reason || "审批地板拒绝", verdict.rule?.id || verdict.patternKey || "approval.deny");
       }
@@ -456,7 +458,11 @@ export function createHooksExtension(hooks = null, opts = {}) {
       } catch {
         /* ignore listener errors */
       }
-      if (outcome?.outcome === "allow") return undefined;
+      if (outcome?.outcome === "allow") {
+        if (!foreground) return undefined;
+        if (opts.onForegroundApproved?.(event?.toolCallId, toolName, input, ctx?.signal)) return undefined;
+        return block(toolName, "桌面接管授权已取消或无法匹配到本次操作", "approval.desktop_once");
+      }
       const why =
         outcome?.outcome === "timeout"
           ? `审批超时（${Math.round(approvalTimeoutMs / 1000)}s 内无人裁决）`

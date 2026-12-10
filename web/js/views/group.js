@@ -1071,6 +1071,7 @@ export class GroupView {
               const exp = userToggled.get(id);
               tc.dataset.userToggled = "1";
               tc.classList.toggle("is-expanded", exp);
+              tc.querySelector(".tool-card-head")?.setAttribute("aria-expanded", String(exp));
               const body = tc.querySelector(".tool-card-body");
               if (body) body.hidden = !exp;
             }
@@ -1332,6 +1333,14 @@ export class GroupView {
         const isHidden = body.hidden;
         body.hidden = !isHidden;
         card.classList.toggle("is-expanded", isHidden);
+        card.dataset.userToggled = "1";
+        head.setAttribute("aria-expanded", String(isHidden));
+      };
+      head.onkeydown = (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          head.click();
+        }
       };
     });
 
@@ -1391,6 +1400,7 @@ export class GroupView {
             const body = tc.querySelector(".tool-card-body");
             if (body) body.hidden = false;
             tc.classList.add("is-expanded");
+            tc.querySelector(".tool-card-head")?.setAttribute("aria-expanded", "true");
             tc.classList.add("is-highlighted");
             setTimeout(() => tc.classList.remove("is-highlighted"), 2500);
             if (typeof tc.scrollIntoView === "function") {

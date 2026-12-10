@@ -1,3 +1,4 @@
+import { isDesktopForegroundTool, foregroundReason } from "./automation/desktop-consent.js";
 /**
  * 审批分层：把 Hermes 的「地板 → 缓存 → 模式 → 挂起 → 裁决」语义落成纯确定性模块，
  * 接在 pi 的 tool_call 之前。
@@ -101,9 +102,9 @@ const WRITE_TOOL_RE = new RegExp(`^(?:${WRITE_TOOLS})$`, "i");
 const MOVE_TOOL_RE = /^(?:move|rename|copy|mkdir|create_directory|touch|room_file_move)$/i;
 const DELETE_TOOL_RE = /^(?:delete|delete_file|remove|remove_file|rm|rmdir|unlink|trash)$/i;
 const READONLY_TOOL_RE = /^(?:read|read_file|readfile|view|glob|list|list_dir|ls|stat|grep|search|search_files|find|head|tail)$/i;
-const BROWSER_READONLY_TOOL_RE = /^(?:browser_snapshot|browser_screenshot|browser_close)$/i;
-const COMPUTER_READONLY_TOOL_RE = /^(?:computer_list_windows|computer_screenshot|computer_wait)$/i;
-const COMPUTER_CONTROL_TOOL_RE = /^(?:computer_focus_window|computer_click|computer_drag|computer_type|computer_hotkey|computer_scroll)$/i;
+const BROWSER_READONLY_TOOL_RE = /^(?:browser_snapshot|browser_screenshot|browser_tab_list|browser_table_rows|browser_close)$/i;
+const COMPUTER_READONLY_TOOL_RE = /^(?:computer_list_windows|computer_screenshot|computer_wait|computer_uia_list|computer_uia_inspect)$/i;
+const COMPUTER_CONTROL_TOOL_RE = /^(?:computer_focus_window|computer_click|computer_drag|computer_type|computer_fill_table|computer_uia_set_value|computer_hotkey|computer_scroll)$/i;
 const NETWORK_TOOL_RE = /^(?:web_fetch|webfetch|fetch|http|http_request|web_search|curl|wget|browser_\w+)$/i;
 const ROOM_READONLY_TOOL_RE = /^(?:room_list_members|room_file_list|room_file_read|skill_list)$/;
 const ROOM_PRIVILEGED_TOOL_RE = /^(?:room_grant_permission|room_revoke_permission)$/;
@@ -452,6 +453,7 @@ function mapRequest(row) {
   out.input = parseJson(out.input_json, {});
   delete out.input_json;
   out.ttl_ms = Number(out.ttl_ms || 0);
+  if (isDesktopForegroundTool(out.tool)) out.once_only = true;
   return out;
 }
 
@@ -686,8 +688,10 @@ export function createApproval({ store, now = () => Date.now(), log: loggerOverr
       return { decision: "deny", reason: floor.reason, patternKey, rule: floor };
     }
 
+    // Foreground input never inherits a persistent approval or Yolo mode.
+    const foreground = isDesktopForegroundTool(toolName);
     // 2) 缓存三态：always（跨重启）> session（roomId+botId）> once（消费即失效）。
-    const hit = lookupCache(patternKey, roomId, botId);
+    const hit = foreground ? null : lookupCache(patternKey, roomId, botId);
     if (hit) {
       const label = hit.scope === "always" ? "永久批准" : hit.scope === "session" ? "本会话批准" : "一次性批准";
       recordAudit({ ...base, decision: "allow", scope: hit.scope, by: hit.by, reason: `${label}自动放行` });
@@ -713,6 +717,8 @@ export function createApproval({ store, now = () => Date.now(), log: loggerOverr
       return { decision: "deny", reason, patternKey, rule: { id: "appr.denial-breaker", denials, threshold } };
     }
 
+    if (foreground) return { decision: "ask", reason: foregroundReason, patternKey };
+
     // 4) 模式判定。
     const decided = decideByMode(mode, toolName, args, context.toolMeta || null);
     return { decision: decided.decision, reason: decided.reason, patternKey };
@@ -737,7 +743,7 @@ export function createApproval({ store, now = () => Date.now(), log: loggerOverr
     expireStale();
     const stamp = nowMs();
     const ttl = Math.max(1000, Number(ttlMs) || DEFAULT_TTL_MS);
-    const existing = S.findPending.get(key, roomId, botId, isoOf(stamp));
+    const existing = isDesktopForegroundTool(toolName) ? null : S.findPending.get(key, roomId, botId, isoOf(stamp));
     if (existing) return { id: existing.id, status: "already_pending", approval: mapRequest(existing) };
 
     const id = makeId();
@@ -758,6 +764,8 @@ export function createApproval({ store, now = () => Date.now(), log: loggerOverr
     // 幂等契约（Lead）：重复裁决 / 过期后裁决统一返回 already_resolved。
     if (row.status !== "pending") return { ok: false, error: "already_resolved", status: row.status };
 
+    const foreground = isDesktopForegroundTool(row.tool);
+    if (foreground && scope !== "once") return { ok: false, error: "桌面接管只允许批准一次" };
     const actor = String(by || "user");
     const sessionKey = sessionKeyOf(row.room_id, row.bot_id);
     const mode = getMode(row.room_id || GLOBAL_SCOPE);
@@ -765,7 +773,7 @@ export function createApproval({ store, now = () => Date.now(), log: loggerOverr
 
     if (decision === "allow") {
       S.decide.run("approved", "allow", scope, actor, reason ? String(reason) : null, stamp, requestId);
-      grantCache({ patternKey: row.pattern_key, scope, roomId: row.room_id, botId: row.bot_id, by: actor });
+      if (!foreground) grantCache({ patternKey: row.pattern_key, scope, roomId: row.room_id, botId: row.bot_id, by: actor });
       // 一次人工批准就清零熔断计数（Hermes _user_approved -> _reset_denials，approval.py:590-593）。
       denialTally.delete(sessionKey);
       breakerNotified.delete(sessionKey);

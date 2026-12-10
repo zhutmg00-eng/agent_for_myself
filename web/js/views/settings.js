@@ -768,6 +768,7 @@ function approvalRowHTML(a) {
   const member = a.bot_id ? profileFor(a.bot_id, state.botsById[a.bot_id]).name : "未知成员";
   const meta = [room, member, relTime(a.created_at) || formatTime(a.created_at), expiryText(a.expires_at)].filter(Boolean);
   const inputText = formatApprovalInput(a.input);
+  const scopes = a.once_only ? APPROVAL_SCOPES.filter(scope => scope.id === "once") : APPROVAL_SCOPES;
   return `<div class="set-row appr-row" data-appr-id="${escapeAttr(a.id)}" data-approval-scope="once">
     <div class="set-copy">
       <div class="set-name appr-tool">${escapeHtml(a.tool || "未知工具")}</div>
@@ -777,9 +778,9 @@ function approvalRowHTML(a) {
     </div>
     <div class="appr-actions">
       <div class="seg appr-scope" role="group" aria-label="批准范围">
-        ${APPROVAL_SCOPES.map((s) => `<button type="button" data-scope="${s.id}" aria-pressed="${s.id === "once"}" class="${s.id === "once" ? "is-on" : ""}">${s.label}</button>`).join("")}
+        ${scopes.map((s) => `<button type="button" data-scope="${s.id}" aria-pressed="${s.id === "once"}" class="${s.id === "once" ? "is-on" : ""}">${s.label}</button>`).join("")}
       </div>
-      <button class="btn sm primary" data-act="allow">批准</button>
+      <button class="btn sm primary" data-act="allow">${a.once_only ? "仅允许这一步" : "批准"}</button>
       <button class="btn sm danger" data-act="deny">拒绝</button>
     </div>
   </div>`;
@@ -1257,7 +1258,7 @@ function botsTab(selectedBot, ctx) {
                 ${ICONS.monitor}<span>Computer Use</span><em class="cap-grant-state">${bot.can_use_computer ? "已授权" : "授予"}</em>
               </button>
             </div>
-            <div class="field-hint">保存后会同步更新该成员的默认授权与当前活跃群聊；成员和群主均无法通过提示词自行开启此权限。</div>
+            <div class="field-hint">保存后同步该成员的默认授权与当前群聊。桌面接管仍需逐次批准，不能通过提示词开启。</div>
           </div>
           <div class="field"><label>系统提示词</label><textarea class="textarea" id="b-prompt" rows="5">${escapeHtml(bot.system_prompt || "")}</textarea></div>
           <div class="field"><label>已挂载工具</label><div style="display:flex;flex-wrap:wrap;gap:5px">${(bot.allowed_tools || []).map((t) => `<span class="tag" style="height:22px;font-family:var(--mono);font-size:10.5px">${escapeHtml(t)}</span>`).join("") || `<span class="set-desc">无</span>`}</div></div>

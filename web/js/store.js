@@ -236,7 +236,10 @@ export function newActivity() {
   };
 }
 
+let latestRoomRefresh = 0;
+
 export async function refreshRooms({ showSkeleton = false } = {}) {
+  const revision = ++latestRoomRefresh;
   const shouldShowSkeleton = Boolean(showSkeleton || (!state.roomsLoaded && state.rooms.length === 0));
   if (shouldShowSkeleton) {
     state.roomsLoading = true;
@@ -245,15 +248,18 @@ export async function refreshRooms({ showSkeleton = false } = {}) {
   try {
     const activityRevision = roomActivityRevision;
     const data = await api.rooms();
+    if (revision !== latestRoomRefresh) return;
     setRooms(data.rooms || (Array.isArray(data) ? data : []), activityRevision);
     state.roomsError = "";
   } catch (err) {
-    state.roomsError = err.message || "无法加载群聊";
+    if (revision === latestRoomRefresh) state.roomsError = err.message || "无法加载群聊";
     throw err;
   } finally {
-    state.roomsLoading = false;
-    state.roomsLoaded = true;
-    emit();
+    if (revision === latestRoomRefresh) {
+      state.roomsLoading = false;
+      state.roomsLoaded = true;
+      emit();
+    }
   }
 }
 

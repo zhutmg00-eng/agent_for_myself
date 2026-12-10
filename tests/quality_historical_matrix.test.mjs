@@ -127,7 +127,7 @@ test("8062d8a: Browser Use runtime resolution is deterministic, URL validation i
   mockMgr.setEmergencyStop(true);
   for (const tool of tools) {
     if (tool.name === "browser_close") continue;
-    await assert.rejects(() => tool.execute("c2", { url: "http://127.0.0.1:1/", ref: "e1", text: "x", key: "Enter", expression: "() => 1+1" }), /急停|停止|暂停/, `${tool.name} blocked under emergency stop`);
+    await assert.rejects(() => tool.execute("c2", { url: "http://127.0.0.1:1/", index: 0, ref: "e1", text: "x", key: "Enter", expression: "() => 1+1" }), /急停|停止|暂停/, `${tool.name} blocked under emergency stop`);
   }
   assert.equal(execCalls, 0);
 });

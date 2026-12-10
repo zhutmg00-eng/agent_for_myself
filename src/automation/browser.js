@@ -36,11 +36,14 @@ const log = createLogger("automation.browser");
 export const BROWSER_TOOL_NAMES = Object.freeze([
   "browser_open",
   "browser_snapshot",
+  "browser_tab_list",
+  "browser_tab_select",
   "browser_screenshot",
   "browser_click",
   "browser_type",
   "browser_press",
   "browser_scroll",
+  "browser_table_rows",
   "browser_eval",
   "browser_close",
 ]);
@@ -68,12 +71,15 @@ export function playwrightProfileDir(sessionName = "default") {
 }
 
 export function sanitizeSessionName(raw) {
-  const clean = String(raw || "default")
+  const input = String(raw || "default");
+  const clean = input
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 36);
-  return `af-${clean || "default"}`;
+  if (input === clean) return `af-${clean}`;
+  const hash = crypto.createHash("sha256").update(input).digest("hex").slice(0, 16);
+  return `af-${clean.slice(0, 18) || "session"}-${hash}`;
 }
 
 /** Validate URL scheme to prevent local file exfiltration or javascript: execution. */
@@ -214,6 +220,9 @@ export class BrowserManager {
       return { stdout: String(stdout || ""), stderr: String(stderr || "") };
     } catch (err) {
       const detail = err?.stderr || err?.stdout || err?.message || String(err);
+      if (/Ref e\d+ not found in the current page snapshot/i.test(detail)) {
+        fail("该元素引用已失效。请调用 browser_snapshot 读取当前页面，使用最新 ref 重试。");
+      }
       fail(`Browser Use 执行失败（${args[0] || "cmd"}）：${clipText(detail, 1200)}`);
     }
   }
@@ -225,8 +234,18 @@ export class BrowserManager {
     return { url, output: clipText(stdout) };
   }
 
-  async snapshot(sessionName) {
-    const { stdout } = await this.runCli(sessionName, ["snapshot"]);
+  async snapshot(sessionName, { ref, depth, boxes } = {}) {
+    const args = ["snapshot"];
+    if (ref) {
+      if (!/^e\d+$/.test(ref)) fail("请使用上一张快照中的元素 ref，例如 e5");
+      args.push(ref);
+    }
+    if (depth !== undefined) {
+      if (!Number.isInteger(depth) || depth < 1 || depth > 100) fail("快照深度须为 1–100 的整数");
+      args.push(`--depth=${depth}`);
+    }
+    if (boxes) args.push("--boxes");
+    const { stdout } = await this.runCli(sessionName, args);
     return { output: clipText(stdout) };
   }
 
@@ -268,7 +287,8 @@ export class BrowserManager {
     const args = ["fill", ref, value];
     const { stdout } = await this.runCli(sessionName, args);
     if (submit) {
-      await this.runCli(sessionName, ["press", "Enter"]);
+      const submitted = await this.runCli(sessionName, ["press", "Enter"]);
+      return { output: clipText(submitted.stdout) };
     }
     return { output: clipText(stdout) };
   }
@@ -284,6 +304,28 @@ export class BrowserManager {
     const dy = String(direction).toLowerCase() === "up" ? -Math.abs(Number(amount) || 600) : Math.abs(Number(amount) || 600);
     const { stdout } = await this.runCli(sessionName, ["eval", `() => { window.scrollBy(0, ${dy}); return { scrollY: Math.round(window.scrollY), height: document.documentElement.scrollHeight }; }`]);
     return { output: clipText(stdout), dy };
+  }
+
+  async tableRows(sessionName, keys) {
+    if (this.emergencyStopped) fail("浏览器自动化急停已启用，请先在设置中恢复。");
+    if (!Array.isArray(keys) || !keys.length || keys.length > 12 ||
+        keys.some(key => typeof key !== "string" || !key.trim() || key.length > 80)) {
+      fail("请提供 1–12 个第一列的完整文本，每项最多 80 个字符");
+    }
+    const normalized = [...new Set(keys.map(key => key.trim()))];
+    const expression = (() => {
+      const keys = KEYS;
+      const clean = text => String(text ?? "").replace(/\s+/g, " ").trim();
+      const rows = [];
+      for (const row of document.querySelectorAll("table tr")) {
+        const cells = [...row.cells];
+        if (!cells.length || !keys.includes(clean(cells[0].textContent))) continue;
+        rows.push(cells.slice(0, 12).map(cell => clean(cell.textContent).slice(0, 220)));
+        if (rows.length >= 24) break;
+      }
+      return { url: location.href, title: document.title, rows };
+    }).toString().replace("KEYS", () => JSON.stringify(normalized));
+    return this.evaluate(sessionName, expression);
   }
 
   async evaluate(sessionName, expression) {
@@ -349,11 +391,38 @@ export function createBrowserTools({ manager, sessionKey, canUse, botId, roomId 
       name: "browser_snapshot",
       label: "读取页面结构快照",
       description: "获取当前网页的可访问性元素树与交互 ref（如 e1、e2），便于精准点击与输入，无需盲猜像素坐标。",
+      parameters: obj({
+        ref: str("可选：只读取此 ref 所在的子树，适用于长页面"),
+        depth: { type: "integer", minimum: 1, maximum: 100, description: "可选：限制树的深度" },
+        boxes: bool("可选：显示视口内的 CSS 像素坐标和尺寸"),
+      }),
+      execute: async (_id, params = {}) => {
+        guard();
+        const res = await manager.snapshot(sessionName, params);
+        return ok(res.output || "（空页面快照）", res);
+      },
+    },
+    {
+      name: "browser_tab_list",
+      label: "查看浏览器标签页",
+      description: "列出本会话的标签页、序号和当前页。点击链接打开新标签页后可用此工具定位。",
       parameters: obj({}),
       execute: async () => {
         guard();
-        const res = await manager.snapshot(sessionName);
-        return ok(res.output || "（空页面快照）", res);
+        const { stdout } = await manager.runCli(sessionName, ["tab-list"]);
+        return ok(clipText(stdout));
+      },
+    },
+    {
+      name: "browser_tab_select",
+      label: "切换浏览器标签页",
+      description: "按 browser_tab_list 返回的序号切换页面。切换后用 browser_snapshot 读取新页面的 ref。",
+      parameters: obj({ index: { type: "integer", minimum: 0, description: "标签页序号，从 0 开始" } }, ["index"]),
+      execute: async (_id, { index } = {}) => {
+        guard();
+        if (!Number.isSafeInteger(index) || index < 0) fail("请提供标签页列表中的非负整数序号");
+        const { stdout } = await manager.runCli(sessionName, ["tab-select", String(index)]);
+        return ok(clipText(stdout));
       },
     },
     {
@@ -423,6 +492,17 @@ export function createBrowserTools({ manager, sessionKey, canUse, botId, roomId 
         guard();
         const res = await manager.scroll(sessionName, { direction: params.direction, amount: params.amount });
         return ok(`已滚动页面（dy=${res.dy}px）\n${res.output || ""}`.trim(), res);
+      },
+    },
+    {
+      name: "browser_table_rows",
+      label: "按首列查找网页表格行",
+      description: "在当前网页的 HTML 表格中按首列完整文本查找行，返回来源与匹配单元格。适合查长表里的编号或名称，不需要翻页快照，不运行调用者提供的 JavaScript。",
+      parameters: obj({ keys: { type: "array", items: { type: "string" }, description: "要匹配的首列文本，如 [\"101\", \"200\"]，最多 12 项" } }, ["keys"]),
+      execute: async (_id, params = {}) => {
+        guard();
+        const res = await manager.tableRows(sessionName, params.keys);
+        return ok(res.output || "（无返回值）", res);
       },
     },
     {

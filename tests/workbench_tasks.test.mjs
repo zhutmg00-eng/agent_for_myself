@@ -3,6 +3,42 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { startServer } from "../src/api/server.js";
 
+test("desktop task gives one operator time to finish successive successful actions", async (t) => {
+  const server = await startServer({ host: "127.0.0.1", port: 0, skipGateway: true });
+  t.after(() => server.close());
+  const create = server.app.rooms.create.bind(server.app.rooms);
+  let completed = false;
+  server.app.rooms.create = async (input) => {
+    const result = await create(input);
+    const room = server.app.rooms.get(result.room_id);
+    room.settings.watchdog_timeout_ms = 220;
+    room.runnerFor = () => ({
+      async run({ signal, onToolEvent }) {
+        for (const tool of ["browser_snapshot", "computer_type", "computer_hotkey"]) {
+          await new Promise(resolve => setTimeout(resolve, 95));
+          signal.throwIfAborted();
+          onToolEvent({ type: "tool_result", tool, error: false });
+        }
+        completed = true;
+        return { text: "已保存表格", toolsUsed: ["computer_hotkey"] };
+      },
+      dispose() {},
+    });
+    return result;
+  };
+  const response = await fetch(server.url + "/api/workbench/tasks", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ request_id: "34567890123456789012345678901234", preset: "operate", prompt: "查资料并录入表格" }),
+  });
+  assert.equal(response.status, 201);
+  const task = await response.json();
+  assert.deepEqual(task.members, ["boss"]);
+  const room = server.app.rooms.get(task.room_id);
+  await room._queue;
+  assert.ok(completed);
+  assert.equal(room.settings.workbench.state, "ready");
+});
+
 test("workbench tasks bind a project, persist inputs and outputs, and reopen after acceptance", { timeout: 15000 }, async (t) => {
   const start = () => startServer({ host: "127.0.0.1", port: 0, skipGateway: true });
   let server = await start();

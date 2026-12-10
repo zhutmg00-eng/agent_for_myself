@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { localFind, localGrep, expandBraces, compileGlobMatcher } from "../src/engine/local_search.js";
-import { repairToolArguments, enrichToolError } from "../src/engine/tool_accuracy.js";
+import { repairToolArguments, enrichToolError, enhanceSessionToolAccuracy } from "../src/engine/tool_accuracy.js";
 import { createEngine } from "../src/engine/runtime.js";
 import { BotRunner } from "../src/engine/bot.js";
 
@@ -41,6 +41,23 @@ test("localFind supports brace globs, Chinese+spaces paths, .gitignore, and limi
 
   const empty = await localFind({ pattern: "**/*.rs", path: dir, limit: 10 });
   assert.equal(empty.content[0].text, "No files found matching pattern");
+});
+
+test("nested ignore rules use their own directory as the anchor for find and grep", async () => {
+  const dir = makeFixtureTree();
+  fs.writeFileSync(path.join(dir, "sub", ".gitignore"), "/item.txt\ndeep/private.txt\n");
+  for (const name of ["sub/item.txt", "sub/deep/private.txt", "sub/deep/item.txt", "docs/item.txt"]) {
+    fs.writeFileSync(path.join(dir, name), "nested-marker");
+  }
+  for (const result of [
+    await localFind({ pattern: "*.txt", path: dir }),
+    await localGrep({ pattern: "nested-marker", path: dir }),
+  ]) {
+    const output = result.content[0].text;
+    assert.match(output, /sub\/deep\/item\.txt/);
+    assert.match(output, /docs\/item\.txt/);
+    assert.doesNotMatch(output, /sub\/(item|deep\/private)\.txt/);
+  }
 });
 
 test("localGrep supports regex, CJK alternation, context, glob filter, skips binary/gitignore, and falls back to literal on invalid regex", async () => {
@@ -262,4 +279,22 @@ test("live BotRunner.run() tool-call loop executes offline grep & find fallbacks
     else process.env.PI_OFFLINE = origOffline;
     await runner.dispose();
   }
+});
+
+
+test("grep reads small generated tool-output logs without waiting for the upstream executable bootstrap", async () => {
+  const dir = path.join(TEST_TEMP_DIR,"tool_outputs");
+  fs.mkdirSync(dir,{recursive:true});
+  const file = path.join(dir,"browser_snapshot_test_c123.log");
+  fs.writeFileSync(file,'header\ncell "404"\nmeaning\ncell "503"\nending\n',"utf8");
+  let upstreamCalls=0;
+  const tool={name:"grep",execute:async()=>{upstreamCalls++;return {content:[{type:"text",text:"upstream"}]};}};
+  enhanceSessionToolAccuracy({agent:{state:{tools:[tool]}}},{cwd:dir});
+  const got=await tool.execute("a",{path:file,pattern:'cell "(404|503)"',context:1});
+  assert.equal(got.details.fallback,"local-node");
+  assert.match(got.content[0].text,/404[\s\S]+503/);
+  assert.equal(upstreamCalls,0);
+  await tool.execute("b",{path:path.join(TEST_TEMP_DIR,"outside.log"),pattern:"404"});
+  await tool.execute("c",{path:path.join(dir,"nested","outside.log"),pattern:"404"});
+  assert.equal(upstreamCalls,2);
 });

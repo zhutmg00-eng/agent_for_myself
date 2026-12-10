@@ -1,7 +1,8 @@
 // Read public release metadata only. An update check never downloads or executes an installer.
-export const UPDATE_REPOSITORY = "zhutmg00-eng/agent_for_myself";
+export const UPDATE_REPOSITORY = "zhutmg00-eng/AgentFusion";
 export const RELEASES_URL = "https://github.com/" + UPDATE_REPOSITORY + "/releases";
-export const LATEST_RELEASE_API = "https://api.github.com/repos/" + UPDATE_REPOSITORY + "/releases/latest";
+// Use the immutable repository ID so a future rename cannot redirect this metadata request.
+export const LATEST_RELEASE_API = "https://api.github.com/repositories/1448093091/releases/latest";
 const NORMAL_TTL = 20 * 60_000;
 const RETRY_TTL = 5 * 60_000;
 const MANUAL_TTL = 20_000;

@@ -95,3 +95,8 @@ test("workbench HTTP update endpoint reports the actual app version without brow
   await fetch(svc.url + "/api/update/status?refresh=1");
   assert.equal(called,1);
 });
+
+test("public update metadata is pinned to the repository ID rather than a renamed slug", () => {
+  assert.equal(LATEST_RELEASE_API, "https://api.github.com/repositories/1448093091/releases/latest");
+  assert.equal(RELEASES_URL, "https://github.com/zhutmg00-eng/AgentFusion/releases");
+});
